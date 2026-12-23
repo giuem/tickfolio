@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vite-plus/test";
+import { Decimal } from "../decimal";
 import { okx, okxExchange } from "./okx";
 import { createContext, describeProvider, replay, type Replies } from "./testing";
 
@@ -51,6 +52,16 @@ const replies: Replies = {
     { availBal: "37.11827078", bal: "37.11827078", ccy: "ETH", frozenBal: "0" },
     { availBal: "0", bal: "50", ccy: "OKUSD", frozenBal: "50" },
   ),
+  [`GET ${HOST}/api/v5/asset/bills`]: ok({
+    billId: "12344",
+    ccy: "BTC",
+    clientId: "",
+    balChg: "2",
+    bal: "12",
+    type: "1",
+    ts: "1597026383085",
+    notes: "",
+  }),
   [`${EARN}/savings/balance`]: ok({
     earnings: "0.0010737388791526",
     redemptAmt: "",
@@ -217,106 +228,268 @@ test("本机时间不准时，用平台时间重新签名", async () => {
   expect(positions.length).toBeGreaterThan(0);
 });
 
-const depositRow = (depId: string, ts: number, state = "2") => ({
-  amt: "1",
+const from = new Date("2026-12-10T00:00:00Z");
+const to = new Date("2026-12-24T03:59:00Z");
+const T = from.getTime() + 3_600_000;
+
+type Row = { billId: string; ts: string; type: string; subType?: string; ccy: string } & {
+  balChg: string;
+};
+const fundingRow = (type: string, balChg: string, extra: Partial<Row> = {}): Row => ({
+  billId: `f${type}`,
   ccy: "USDT",
-  chain: "USDT-TRC20",
-  depId,
-  state,
-  ts: String(ts),
+  balChg,
+  type,
+  ts: String(T),
+  ...extra,
 });
-const withdrawalRow = (wdId: string, ts: number, extra: object = {}) => ({
-  amt: "0.029809",
-  ccy: "ETH",
-  fee: "0.007",
-  feeCcy: "ETH",
-  nonTradableAsset: false,
-  state: "2",
-  ts: String(ts),
-  wdId,
+const tradingRow = (billId: string, balChg: string, extra: Partial<Row> = {}): Row => ({
+  billId,
+  ccy: "USDT",
+  balChg,
+  type: "1",
+  subType: balChg.startsWith("-") ? "12" : "11",
+  ts: String(T + 300),
   ...extra,
 });
 
-const from = new Date("2026-12-01T00:00:00Z");
-const to = new Date("2026-12-24T00:00:00Z");
-const T = from.getTime();
-
-/** 按文档返回 after 之前最新的 100 条。 */
-async function fetchFlows(deposits: { ts: string }[], withdrawals: { ts: string }[] = []) {
+/** 按文档分页：资金账单用时间翻页，交易账单用编号翻页，都是从新到旧，每页 100 条。 */
+function serveBills(funding: Row[], trading: Row[] = []) {
   const requests: string[] = [];
+  const newestFirst = (rows: Row[]) => rows.toSorted((a, b) => Number(b.ts) - Number(a.ts));
   const fetchMock = async (input: URL | RequestInfo) => {
     const url = new URL(input as URL);
-    requests.push(url.pathname);
-    const after = Number(url.searchParams.get("after") ?? Infinity);
-    const rows = url.pathname.endsWith("/deposit-history") ? deposits : withdrawals;
-    const page = rows
-      .filter((row) => Number(row.ts) < after)
-      .toSorted((a, b) => Number(b.ts) - Number(a.ts))
-      .slice(0, 100);
-    return Response.json(ok(...page));
+    const { pathname, searchParams: query } = url;
+    requests.push(pathname);
+    const after = query.get("after");
+    if (pathname.startsWith("/api/v5/asset/bills")) {
+      const rows = newestFirst(funding).filter((row) => !after || Number(row.ts) < Number(after));
+      return Response.json(ok(...rows.slice(0, 100)));
+    }
+    if (pathname === "/api/v5/account/bills-archive") {
+      const rows = newestFirst(trading).filter((row) => row.subType === query.get("subType"));
+      const start = after ? rows.findIndex((row) => row.billId === after) + 1 : 0;
+      return Response.json(ok(...rows.slice(start, start + 100)));
+    }
+    return Response.json(replies[`GET ${url.host}${pathname}`] ?? ok());
   };
-  const ctx = createContext(credentials, fetchMock as typeof fetch);
-  const flows = await okx.fetchCashFlows!(ctx, { from, to });
-  return {
-    requests: requests.filter((path) => path.endsWith("/deposit-history")).length,
-    flows: flows.map((flow) => [
-      flow.externalId,
-      flow.instrument.symbol,
-      flow.amount.toString(),
-      flow.occurredAt.getTime(),
-    ]),
-  };
+  return { ctx: createContext(credentials, fetchMock as typeof fetch), requests };
 }
 
-test("翻页取全，同一毫秒的记录跨页时不漏也不重复", async () => {
-  const rows = Array.from({ length: 250 }, (_, i) =>
-    depositRow(`d${i}`, T + (i >= 148 && i < 153 ? 150_000 : i * 1_000)),
+async function fetchFlows(funding: Row[], trading: Row[] = [], range = { from, to }) {
+  const { ctx, requests } = serveBills(funding, trading);
+  const flows = await okx.fetchCashFlows!(ctx, range);
+  const changes = Object.fromEntries(
+    flows.map((flow) => [flow.externalId, flow.amount.toString()]),
   );
-  const { flows, requests } = await fetchFlows(rows);
-  expect(new Set(flows.map(([id]) => id)).size).toBe(250);
-  expect(flows).toHaveLength(250);
-  expect(requests).toBe(3);
+  expect(Object.keys(changes)).toHaveLength(flows.length);
+  return { flows, changes, requests };
+}
+
+async function fetchBillWarnings(funding: Row[]) {
+  const { warnings = [] } = await okx.fetchPositions(serveBills(funding).ctx);
+  return warnings.filter((warning) => warning.includes("资金账单"));
+}
+
+const EXTERNAL: [type: string, name: string, balChg: string][] = [
+  ["1", "充值", "5"],
+  ["2", "提现", "-5"],
+  ["13", "撤销提现", "5"],
+  ["221", "提币手续费支出", "-1"],
+  ["222", "提币手续费退款", "1"],
+  ["116", "C2C 卖出", "-5"],
+  ["117", "C2C 买入", "5"],
+  ["118", "C2C 取消", "5"],
+  ["132", "C2C 客服冻结", "-5"],
+  ["133", "C2C 客服解冻", "5"],
+  ["134", "C2C 客服转交", "-5"],
+  ["200", "买币", "5"],
+  ["20", "转出至子账户", "-5"],
+  ["21", "从子账户转入", "5"],
+  ["22", "转出到主账户", "-5"],
+  ["23", "主账户转入", "5"],
+  ["361", "已关闭的子账户转入", "5"],
+  ["72", "收币", "5"],
+  ["73", "送币", "-5"],
+  ["74", "送币退还", "5"],
+  ["313", "发送礼物", "-5"],
+  ["314", "收到礼物", "5"],
+  ["315", "礼物退回", "5"],
+  ["476", "云交易所转出", "-5"],
+  ["477", "云交易所转入", "5"],
+];
+
+test.each(EXTERNAL)("资金账单 %s（%s）记为出入金", async (type, _name, balChg) => {
+  const row = fundingRow(type, balChg);
+  const { flows } = await fetchFlows([row]);
+  expect(flows).toHaveLength(1);
+  expect(flows[0]).toMatchObject({
+    externalId: `funding:f${type}`,
+    occurredAt: new Date(T),
+    instrument: { kind: "crypto", symbol: "USDT" },
+  });
+  expect(flows[0]!.amount.toString()).toBe(balChg);
+  expect(await fetchBillWarnings([row])).toEqual([]);
 });
 
-test("只取时间范围内的，读到更早的记录就停止翻页", async () => {
-  const older = Array.from({ length: 300 }, (_, i) => depositRow(`old${i}`, T - 1 - i));
-  const { flows, requests } = await fetchFlows([
-    ...older,
-    depositRow("first", T),
-    depositRow("last", to.getTime()),
-    depositRow("later", to.getTime() + 1),
+test("奖励、利息、产品本金和自己账户间的划转，不记也不提醒", async () => {
+  const groups = {
+    奖励返佣分润: "28 48 68 83 89 139 146 150 151 152 172 173 185 189 223 229 232 233 263 265 266",
+    更多奖励: "271 299 300 328 333 350 354 400 408 516 523",
+    费用: "84 181 220 346 347",
+    赚币和质押: "75 76 77 78 80 82 124 137 138 174 329 330 331 332 348 349 509 511 518",
+    定期赚币: "304 305 306 307 308 309 339 340 341 342 343 344",
+    结构化产品:
+      "160 161 162 163 202 203 204 205 207 208 209 210 225 226 227 228 240 241 242 243 249 250 251 252",
+    兑换: "135 272 273",
+    借币: "175 176 177 178 179 180 212 215 217 218",
+    不可交易资产: "195 196 197 198 199",
+    自己的交易账户: "130 131 311",
+  };
+  const rows = Object.values(groups)
+    .flatMap((types) => types.split(" "))
+    .map((type, i) => fundingRow(type, "5", { ts: String(T + i) }));
+  expect(rows).toHaveLength(113);
+  expect((await fetchFlows(rows)).flows).toEqual([]);
+  expect(await fetchBillWarnings(rows)).toEqual([]);
+});
+
+test("文档没写清楚或没有列出的类型，提醒用户但不计入", async () => {
+  const unclear = "47 49 187 270 284 285 286 287 288 289 303 345 351 372 373 999".split(" ");
+  const rows = unclear.map((type) => fundingRow(type, "5"));
+  rows.push(fundingRow("999", "-3", { billId: "again" }));
+  expect((await fetchFlows(rows)).flows).toEqual([]);
+  const warnings = await fetchBillWarnings(rows);
+  expect(warnings).toHaveLength(unclear.length);
+  for (const type of unclear) {
+    const count = type === "999" ? 2 : 1;
+    expect(warnings).toContainEqual(expect.stringContaining(`${count} 笔类型为 ${type} 的`));
+  }
+});
+
+test("金额为零和 28 天以前的账单不提醒", async () => {
+  const old = String(Date.parse("2026-12-24T04:00:00Z") - 28 * 24 * 3_600_000 - 1);
+  const rows = [fundingRow("999", "0"), fundingRow("998", "5", { ts: old })];
+  expect(await fetchBillWarnings(rows)).toEqual([]);
+});
+
+test("成对的账单相加，等于真正转走的数量", async () => {
+  const total = async (...rows: Row[]) => {
+    const { flows } = await fetchFlows(rows.map((row, i) => ({ ...row, billId: String(i) })));
+    return flows.reduce((sum, { amount }) => sum.plus(amount), new Decimal(0)).toString();
+  };
+  const sell = fundingRow("116", "-100");
+  const cancel = fundingRow("118", "100");
+  expect(await total(sell, cancel)).toBe("0");
+  expect(await total(sell, cancel, sell)).toBe("-100");
+  expect(await total(sell, fundingRow("118", "40"))).toBe("-60");
+  const frozen = fundingRow("132", "-30");
+  expect(await total(frozen, fundingRow("133", "30"))).toBe("0");
+  expect(await total(frozen, fundingRow("133", "30"), fundingRow("134", "-30"))).toBe("-30");
+  const withdrawal = [fundingRow("2", "-0.029809"), fundingRow("221", "-0.007")];
+  expect(await total(...withdrawal)).toBe("-0.036809");
+  expect(await total(...withdrawal, fundingRow("13", "0.029809"), fundingRow("222", "0.007"))).toBe(
+    "0",
+  );
+});
+
+test("只用账单，不再读充值提现记录", async () => {
+  const { requests } = await fetchFlows([fundingRow("1", "5")]);
+  expect([...new Set(requests)].toSorted()).toEqual([
+    "/api/v5/account/bills-archive",
+    "/api/v5/asset/bills",
   ]);
-  expect(flows.map(([id]) => id)).toEqual(["deposit:last", "deposit:first"]);
-  expect(requests).toBe(1);
 });
 
-test("没有到账的充值、没有成功的提现不算", async () => {
-  const depositStates = ["0", "1", "2", "8", "11", "12", "13", "14", "17"];
-  const withdrawalStates = "19 17 10 0 4 5 6 8 9 12 7 1 15 16 -3 -2 -1 2".split(" ");
+test("包装币和法币记到对应的资产", async () => {
+  const { flows } = await fetchFlows([
+    fundingRow("1", "3", { ccy: "OKSOL" }),
+    fundingRow("117", "20", { ccy: "EUR" }),
+  ]);
+  expect(flows.map(({ instrument }) => `${instrument.kind}:${instrument.symbol}`)).toEqual([
+    "crypto:SOL",
+    "cash:EUR",
+  ]);
+});
+
+test("和自己资金账户之间的划转两边抵消", async () => {
   const { flows } = await fetchFlows(
-    depositStates.map((state) => depositRow(state, T, state)),
     [
-      ...withdrawalStates.map((state) => withdrawalRow(state, T, { state })),
-      withdrawalRow("old-token", T, { nonTradableAsset: true }),
+      fundingRow("131", "-100"),
+      fundingRow("130", "30"),
+      fundingRow("311", "0.01"),
+      // 资金账户那边的账单稍早，刚好落在时间范围外。
+      fundingRow("131", "-7", { billId: "edge", ts: String(from.getTime() - 200) }),
+    ],
+    [
+      tradingRow("t1", "100"),
+      tradingRow("t2", "-30"),
+      tradingRow("t3", "-0.01"),
+      tradingRow("t4", "7", { ts: String(from.getTime() + 200) }),
     ],
   );
-  expect(flows.map(([id]) => id)).toEqual(["deposit:1", "deposit:2", "withdrawal:2"]);
+  expect(flows).toEqual([]);
 });
 
-test("提现金额加上手续费，等于余额减少的数量", async () => {
-  const { flows } = await fetchFlows(
-    [depositRow("7", T)],
+test("不经过自己资金账户的划转记为出入金，每条只抵消一次", async () => {
+  const later = String(T + 120_000);
+  const { changes } = await fetchFlows(
+    [fundingRow("131", "-100")],
     [
-      withdrawalRow("7", T),
-      withdrawalRow("8", T, { ccy: "CELT", amt: "100", fee: "2", feeCcy: "USDT" }),
-      withdrawalRow("9", T, { ccy: "OKSOL", amt: "3", fee: "0", feeCcy: "SOL" }),
+      // 不能配对的排在前面，确认它们不会占掉 own 的配对。
+      tradingRow("other-coin", "100", { ccy: "USDC" }),
+      tradingRow("other-time", "100", { ts: later }),
+      tradingRow("other-amount", "99"),
+      tradingRow("own", "100"),
+      tradingRow("same-amount", "100"),
+      tradingRow("out", "-100"),
     ],
   );
-  expect(flows).toEqual([
-    ["deposit:7", "USDT", "1", T],
-    ["withdrawal:7", "ETH", "-0.036809", T],
-    ["withdrawal:8", "CELT", "-100", T],
-    ["withdrawal:8:fee", "USDT", "-2", T],
-    ["withdrawal:9", "SOL", "-3", T],
+  expect(changes).toEqual({
+    "trading:same-amount": "100",
+    "trading:other-coin": "100",
+    "trading:other-time": "100",
+    "trading:other-amount": "99",
+    "trading:out": "-100",
+  });
+});
+
+test("刚发生、还没有配对的划转留到下次更新", async () => {
+  const recent = tradingRow("recent", "100", { ts: String(to.getTime() - 59_000) });
+  expect((await fetchFlows([], [recent])).flows).toEqual([]);
+  const next = { from, to: new Date(to.getTime() + 3_600_000) };
+  expect((await fetchFlows([], [recent], next)).changes).toEqual({ "trading:recent": "100" });
+});
+
+test("翻页取全，同一毫秒的账单跨页时不漏也不重复", async () => {
+  const at = (i: number) => String(T + (i >= 148 && i < 153 ? 150_000 : i * 1_000));
+  const numbers = Array.from({ length: 250 }, (_, i) => i);
+  const { flows, requests } = await fetchFlows(
+    numbers.map((i) => fundingRow("1", "1", { billId: String(i), ts: at(i) })),
+    numbers.map((i) => tradingRow(String(i), "1", { ts: at(i) })),
+  );
+  expect(flows).toHaveLength(500);
+  expect(requests.filter((path) => path.startsWith("/api/v5/asset/"))).toHaveLength(3);
+});
+
+test("只取时间范围内的，读到更早的账单就停止翻页", async () => {
+  const deposit = (billId: string, ts: number) => fundingRow("1", "1", { billId, ts: String(ts) });
+  const start = from.getTime();
+  const { changes, requests } = await fetchFlows([
+    ...Array.from({ length: 300 }, (_, i) => deposit(`old${i}`, start - 60_001 - i)),
+    deposit("before", start - 1),
+    deposit("first", start),
+    deposit("last", to.getTime()),
+    deposit("later", to.getTime() + 1),
   ]);
+  expect(Object.keys(changes)).toEqual(["funding:last", "funding:first"]);
+  expect(requests.filter((path) => path.startsWith("/api/v5/asset/"))).toHaveLength(1);
+});
+
+test("超过一个月的范围改用历史账单接口", async () => {
+  const range = { from: new Date("2026-10-01T00:00:00Z"), to };
+  const { changes, requests } = await fetchFlows([fundingRow("1", "5")], [], range);
+  expect(changes).toEqual({ "funding:f1": "5" });
+  expect(requests).toContain("/api/v5/asset/bills-history");
+  expect(requests).not.toContain("/api/v5/asset/bills");
 });
