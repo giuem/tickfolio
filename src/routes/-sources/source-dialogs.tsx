@@ -13,7 +13,7 @@ import { Dialog } from "~/ui/dialog";
 import { formatDate } from "~/ui/format";
 import { Select } from "~/ui/select";
 import { TextField } from "~/ui/text-field";
-import { CredentialFields, FormError, scheduleOptions } from "./connect-panel";
+import { CredentialFields, FormError, scheduleOptions, WaitHint } from "./connect-panel";
 import { createSubmit } from "./submit";
 
 interface Props {
@@ -25,7 +25,7 @@ interface Props {
 /** 填写新的凭证。历史数据不变。 */
 export function ReconnectDialog(props: Props) {
   const router = useRouter();
-  const { pending, error, submit } = createSubmit();
+  const { pending, slow, error, submit } = createSubmit();
   const [input, setInput] = createSignal<Record<string, string>>({});
   const reconnect = async () => {
     const saved = await submit(async () => {
@@ -54,6 +54,7 @@ export function ReconnectDialog(props: Props) {
       >
         <CredentialFields provider={props.provider} values={input()} onChange={setInput} />
         <FormError message={error()} />
+        <WaitHint show={slow()} />
         <div class="flex justify-end">
           <Button variant="primary" type="submit" disabled={pending()}>
             {pending() ? "正在测试…" : "测试并保存"}

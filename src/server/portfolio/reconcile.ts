@@ -2,6 +2,7 @@ import { and, desc, eq, sum } from "drizzle-orm";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts, dailyValues, positions, snapshots } from "../db/schema";
+import { formatMoney } from "../../ui/format";
 import { Decimal } from "../decimal";
 import { MarketData } from "./market-data";
 
@@ -9,6 +10,9 @@ const TOLERANCE = 0.01;
 /** 相差不到 1 美元时不提醒，小账户的零头很容易超过 1%。 */
 const NEGLIGIBLE = 1;
 const MISMATCH = "平台显示的总资产是";
+
+const dollars = (value: Decimal) =>
+  formatMoney(value.toString(), { currency: "USD", hidden: false });
 
 /** 刚更新完时，用平台自己给出的总资产核对，发现漏掉的子账户。 */
 export async function reconcile(db: Database, accountId: number) {
@@ -35,7 +39,7 @@ export async function reconcile(db: Database, accountId: number) {
   // 连续核对几次时，只保留最后一次的结果。
   const warnings = account.warnings.filter((warning) => !warning.startsWith(MISMATCH));
   if (difference.gt(NEGLIGIBLE) && difference.gt(reported.abs().times(TOLERANCE))) {
-    const warning = `${MISMATCH} $${reported.toFixed(0)}，这里算出 $${computed.toFixed(0)}，可能有子账户或资产没有统计到。`;
+    const warning = `${MISMATCH} ${dollars(reported)}，这里算出 ${dollars(computed)}，可能有子账户或资产没有统计到。`;
     console.warn(`账户 ${accountId} 的总额和平台不一致`, warning);
     warnings.push(warning);
   }

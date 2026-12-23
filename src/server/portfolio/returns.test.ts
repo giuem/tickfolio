@@ -542,7 +542,7 @@ test("和平台总额相差超过 1% 时提醒", async () => {
   };
   expect(await check("1009")).toEqual(["key 带有交易权限"]);
   expect(await check("7050", "CNY")).toEqual(["key 带有交易权限"]);
-  expect(await check("1200")).toEqual(["key 带有交易权限", expect.stringContaining("$1200")]);
+  expect(await check("1200")).toEqual(["key 带有交易权限", expect.stringContaining("$1,200")]);
 });
 
 test("清仓后资产归零，账户差额行只在需要时出现", async () => {

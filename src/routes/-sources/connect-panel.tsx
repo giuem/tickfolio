@@ -52,6 +52,17 @@ export function FormError(props: { message: string | undefined }) {
   );
 }
 
+/** 有的平台收到请求后才生成报表，第一次可能要等几分钟。 */
+export function WaitHint(props: { show: boolean }) {
+  return (
+    <Show when={props.show}>
+      <p role="status" class="text-muted">
+        还在等平台返回数据，有的平台需要几分钟。
+      </p>
+    </Show>
+  );
+}
+
 export function ConnectPanel(props: {
   providers: readonly ProviderInfo[];
   /** 已有账户的名称，用来避免默认名称重复。 */
@@ -100,7 +111,7 @@ function ConnectForm(props: {
 }) {
   const router = useRouter();
   const navigate = useNavigate();
-  const { pending, error, submit } = createSubmit();
+  const { pending, slow, error, submit } = createSubmit();
   const [name, setName] = createSignal(
     untrack(() => defaultName(props.provider.name, props.names)),
   );
@@ -156,6 +167,7 @@ function ConnectForm(props: {
         />
       </Show>
       <FormError message={error()} />
+      <WaitHint show={slow()} />
       <div>
         <Button variant="primary" type="submit" disabled={pending()}>
           {pending() ? "正在处理…" : action()}
