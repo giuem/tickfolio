@@ -11,6 +11,13 @@ export type Replies = Record<string, unknown>;
 const isReply = (value: unknown): value is Reply =>
   typeof value === "object" && value !== null && "body" in value;
 
+/** 项目名不能发给外部服务，请求头、地址和请求体里都不能有。 */
+function assertNoProjectName({ href }: URL, { headers, body }: RequestInit) {
+  const isText = typeof body === "string" || body instanceof URLSearchParams;
+  const sent = [href, ...new Headers(headers).values(), isText ? body.toString() : ""].join("\n");
+  if (/tickfolio/i.test(sent)) throw new Error("不能把项目名发给外部服务");
+}
+
 /** 用准备好的响应代替网络。没有准备的请求会失败，所以测试不会意外联网。 */
 export function replay(replies: Replies, intercept?: (request: string) => Response | undefined) {
   const requests: { name: string; url: URL; init: RequestInit }[] = [];
@@ -20,6 +27,7 @@ export function replay(replies: Replies, intercept?: (request: string) => Respon
     const params = [...url.searchParams].map(([key, value]) => `${base}?${key}=${value}`);
     const name = params.find((key) => key in replies) ?? base;
     requests.push({ name, url, init });
+    assertNoProjectName(url, init);
     const intercepted = intercept?.(name);
     if (intercepted) return intercepted;
     if (!(name in replies)) throw new Error(`没有准备这个响应：${name}`);

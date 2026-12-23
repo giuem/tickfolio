@@ -155,7 +155,7 @@ export const tetherSources: {
         start: new Date(start).toISOString(),
         end: ctx.now.toISOString(),
       }).toString();
-      const headers = { "user-agent": "tickfolio" };
+      const headers = { "user-agent": "Mozilla/5.0" };
       const { body } = await requestJson(ctx, url, { headers });
       const row = z.tuple(
         [z.string(), z.string(), z.string(), z.string(), decimalString],
