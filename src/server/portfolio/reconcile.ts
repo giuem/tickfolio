@@ -1,7 +1,7 @@
-import { and, eq, sql, sum } from "drizzle-orm";
+import { and, desc, eq, sql, sum } from "drizzle-orm";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts, dailyValues } from "../db/schema";
+import { accounts, dailyValues, positions, snapshots } from "../db/schema";
 import { Decimal } from "../decimal";
 import { MarketData } from "./market-data";
 
@@ -13,22 +13,23 @@ const NEGLIGIBLE = 1;
 export async function reconcile(db: Database, accountId: number) {
   const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId));
   if (!account?.reportedTotal || !account.reportedCurrency) return;
-  const today = toDay(new Date());
-  const [row] = await db
-    .select({ value: sum(dailyValues.value) })
-    .from(dailyValues)
-    .where(
-      and(
-        eq(dailyValues.accountId, accountId),
-        eq(dailyValues.date, today),
-        eq(dailyValues.currency, "USD"),
-      ),
-    );
-  const market = await db.transaction((tx) => MarketData.load(tx, [], today, today));
+  const [snapshot] = await db
+    .select()
+    .from(snapshots)
+    .where(eq(snapshots.accountId, accountId))
+    .orderBy(desc(snapshots.takenAt), desc(snapshots.id))
+    .limit(1);
+  if (!snapshot) return;
+  // 日终报表的总资产是当时的，之后行情已经变了，所以用同一份报表里的金额核对。
+  const isReport = account.lastSuccessAt !== null && snapshot.takenAt < account.lastSuccessAt;
+  const day = toDay(isReport ? snapshot.takenAt : new Date());
+  const market = await db.transaction((tx) => MarketData.load(tx, [], day, day));
   const total = new Decimal(account.reportedTotal);
-  const reported = market.convert(total, account.reportedCurrency, today)?.USD;
+  const reported = market.convert(total, account.reportedCurrency, day)?.USD;
   if (!reported) return;
-  const computed = new Decimal(row?.value ?? 0);
+  const computed = isReport
+    ? await valueOfReport(db, snapshot)
+    : await valueOfDay(db, accountId, day);
   const difference = computed.minus(reported).abs();
   if (difference.lte(NEGLIGIBLE) || difference.lte(reported.abs().times(TOLERANCE))) return;
   const warning = `平台显示的总资产是 $${reported.toFixed(0)}，这里算出 $${computed.toFixed(0)}，可能有子账户或资产没有统计到。`;
@@ -37,4 +38,33 @@ export async function reconcile(db: Database, accountId: number) {
     .update(accounts)
     .set({ warnings: sql`${accounts.warnings} || ${JSON.stringify([warning])}::jsonb` })
     .where(eq(accounts.id, accountId));
+}
+
+async function valueOfDay(db: Database, accountId: number, day: string) {
+  const [row] = await db
+    .select({ value: sum(dailyValues.value) })
+    .from(dailyValues)
+    .where(
+      and(
+        eq(dailyValues.accountId, accountId),
+        eq(dailyValues.date, day),
+        eq(dailyValues.currency, "USD"),
+      ),
+    );
+  return new Decimal(row?.value ?? 0);
+}
+
+async function valueOfReport(db: Database, { id, takenAt }: typeof snapshots.$inferSelect) {
+  const held = await db.select().from(positions).where(eq(positions.snapshotId, id));
+  const ids = held.map((position) => position.instrumentId);
+  const day = toDay(takenAt);
+  const market = await db.transaction((tx) => MarketData.load(tx, ids, day, day));
+  return held.reduce((total, { instrumentId, quantity, amount, amountCurrency }) => {
+    // 报表给出单价的资产有金额，现金只有数量。
+    const holding =
+      amount === null
+        ? { instrumentId, quantity: new Decimal(quantity!), amount, amountCurrency }
+        : { instrumentId, quantity: null, amount: new Decimal(amount), amountCurrency };
+    return total.plus(market.value(holding, takenAt, day)?.USD ?? 0);
+  }, new Decimal(0));
 }

@@ -23,6 +23,8 @@ function at(market: Market, date: string, time: "open" | "close") {
   return new Date(local.toZonedDateTime(zone).epochMilliseconds);
 }
 
+export const sessionClose = (market: Market, date: string) => at(market, date, "close");
+
 /** 某一时刻在交易所当地的日期。 */
 export function sessionDate(market: Market, moment: Date) {
   const instant = Temporal.Instant.fromEpochMilliseconds(moment.getTime());

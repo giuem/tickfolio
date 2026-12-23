@@ -35,21 +35,27 @@ async function collect<C>(
   const now = new Date();
   const signal = deps.signal ?? new AbortController().signal;
   const ctx = { credentials, fetch: deps.fetch, signal, now };
-  const { positions, warnings = [], reportedTotal } = await provider.fetchPositions(ctx);
+  const {
+    positions,
+    takenAt = now,
+    warnings = [],
+    reportedTotal,
+  } = await provider.fetchPositions(ctx);
   // 第一次快照整体算入金，之前的出入金不再重复计算。
   const flows = flowsSince
     ? await provider.fetchCashFlows?.(ctx, { from: flowsSince, to: now })
     : undefined;
-  return { now, positions, warnings, reportedTotal, flows: flows ?? [] };
+  return { now, takenAt, positions, warnings, reportedTotal, flows: flows ?? [] };
 }
 
 async function save(
   tx: Transaction,
   accountId: number,
-  { now, positions, warnings, reportedTotal, flows }: Awaited<ReturnType<typeof collect>>,
+  result: Awaited<ReturnType<typeof collect>>,
   provider: PositionProvider,
 ) {
-  await writeSnapshot(tx, { accountId, takenAt: now, source: "sync", positions });
+  const { now, takenAt, positions, warnings, reportedTotal, flows } = result;
+  await writeSnapshot(tx, { accountId, takenAt, source: "sync", positions });
   await writePlatformCashFlows(tx, accountId, flows);
   // 用户可能在更新期间改了频率，所以以现在的设置为准。
   const [account] = await tx.select().from(accounts).where(eq(accounts.id, accountId));
@@ -89,7 +95,8 @@ export async function connectAccount(
         providerId: provider.id,
         credentials:
           provider.auth.type === "none" ? null : encryptCredentials(credentials, deps.key),
-        createdAt: result.now,
+        // 从第一份快照的时刻算起，这样快照之后、连接之前的出入金也会记录。
+        createdAt: result.takenAt,
       })
       .returning({ id: accounts.id });
     await save(tx, row!.id, result, provider);

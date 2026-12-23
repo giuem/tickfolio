@@ -1,7 +1,7 @@
-import { and, eq, lte } from "drizzle-orm";
+import { and, desc, eq, lte } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { syncAccount, type SyncDeps } from "../accounts/sync";
-import { accounts } from "../db/schema";
+import { accounts, snapshots } from "../db/schema";
 import { reconcile } from "../portfolio/reconcile";
 import {
   rangeOfSnapshot,
@@ -92,7 +92,15 @@ export class JobEngine {
     await this.#refreshing;
     await this.refreshPrices();
     const { db } = this.#deps;
-    await recomputeAccount(this.#deps, accountId, await rangeOfSnapshot(db, accountId, changedAt));
+    const [latest] = await db
+      .select({ takenAt: snapshots.takenAt })
+      .from(snapshots)
+      .where(eq(snapshots.accountId, accountId))
+      .orderBy(desc(snapshots.id))
+      .limit(1);
+    // 日终报表的快照时刻早于取数的时刻，可能隔着周末，要从它那天开始重算。
+    const from = latest && latest.takenAt < changedAt ? latest.takenAt : changedAt;
+    await recomputeAccount(this.#deps, accountId, await rangeOfSnapshot(db, accountId, from));
     await reconcile(db, accountId);
   }
 

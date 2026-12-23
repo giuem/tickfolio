@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { Decimal, decimalString } from "../decimal";
 import { isMarket } from "../prices/sessions";
+import { cashInstrument, toCurrency } from "./cash";
 import { CredentialsError, RateLimitedError, TemporaryError } from "./errors";
 import { parseResponse, requestJson } from "./http";
 import type {
@@ -153,15 +154,6 @@ const quotes = z.object({
     }),
   ),
 });
-
-/** 长桥把离岸人民币写成 CNH。 */
-const toCurrency = (code: string) => (code === "CNH" ? "CNY" : code);
-const currencyNames = new Intl.DisplayNames("zh-CN", { type: "currency" });
-
-function cashInstrument(code: string): InstrumentRef {
-  const currency = toCurrency(code);
-  return { kind: "cash", symbol: currency, name: `${currencyNames.of(currency)}现金`, currency };
-}
 
 function toInstrument({ symbol, symbol_name, currency }: z.infer<typeof security>): InstrumentRef {
   const base = { name: symbol_name, currency: toCurrency(currency) };

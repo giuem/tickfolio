@@ -251,6 +251,9 @@ importers:
       pg-boss:
         specifier: 12.43.0
         version: 12.43.0(@opentelemetry/api@1.10.0)
+      sax:
+        specifier: 2.0.0
+        version: 2.0.0
       solid-js:
         specifier: 2.0.6
         version: 2.0.6
@@ -2656,6 +2659,10 @@ packages:
   rrule-temporal@2.3.2:
     resolution: {integrity: sha512-NDvcBI/Xclxoih+UiPDfV/1cHeoJqyOa7B0Z0O4SqjVgixuwTR8K0mUCoQekEIEPUiTxac/OfaURzrevRpQK9Q==}
 
+  sax@2.0.0:
+    resolution: {integrity: sha512-/uNnF3CshqWeVUk22AKAqN8GSYZL0zUX8dO1IB3GaR+cBHQjCMf41GoQWXX0HIKvUK4AxLhcsY6EYxOVxSzIfg==}
+    engines: {node: '>=22'}
+
   semver@6.3.2:
     resolution: {integrity: sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==}
     hasBin: true
@@ -4770,6 +4777,8 @@ snapshots:
   rrule-temporal@2.3.2:
     dependencies:
       temporal-spec: 1.0.1
+
+  sax@2.0.0: {}
 
   semver@6.3.2: {}
 

@@ -23,6 +23,8 @@ export type ProviderPosition = {
 
 export interface PositionSnapshot {
   positions: ProviderPosition[];
+  /** 持仓对应的时刻，默认是取数的时刻。来自日终报表时填报表的时刻，出入金也要用同样的算法。 */
+  takenAt?: Date;
   /** 平台自己给出的总资产。和我们算出的相差超过 1% 时提醒，用来发现漏掉的子账户。 */
   reportedTotal?: { amount: Decimal; currency: string };
   /** 不影响同步、但用户应该知道的事，例如 key 带有提币权限。 */
@@ -39,10 +41,12 @@ export interface ProviderCashFlow {
 }
 
 export interface DateRange {
+  /** 不包含这一刻：它可能正好是第一份快照的时刻，之前的出入金已经在快照里。 */
   from: Date;
   to: Date;
 }
 
+/** 一次更新从头到尾用同一个对象，可以用它作为键，让几个方法共用一次请求的结果。 */
 export interface Context<C> {
   credentials: C;
   fetch: typeof fetch;
