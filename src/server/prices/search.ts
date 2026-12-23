@@ -122,18 +122,21 @@ export async function searchInstruments(
 ): Promise<{ results: InstrumentRef[]; isPartial: boolean }> {
   const text = query.trim().replace(/\.(hk|sh|ss|sz|us)$/i, "");
   if (!text) return { results: [], isPartial: false };
-  const results = await Promise.allSettled([searchEastmoney(ctx, text), searchYahoo(ctx, text)]);
+  // Yahoo 不接受中文，会返回 400。
+  const sources = /\p{Script=Han}/u.test(text) ? [searchEastmoney] : [searchEastmoney, searchYahoo];
+  const results = await Promise.allSettled(sources.map((search) => search(ctx, text)));
   const found = results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
   const errors = results.flatMap((result) =>
     result.status === "rejected" ? [result.reason as unknown] : [],
   );
-  if (errors.length === results.length) {
+  const matchedCash = searchCash(text);
+  if (errors.length === results.length && matchedCash.length === 0) {
     throw new TemporaryError("暂时搜索不了，请稍后再试。", { cause: new AggregateError(errors) });
   }
   for (const error of errors) console.warn("有一个搜索来源失败", error);
   // 同一个资产保留先出现的，所以有中文名时用中文名。
   const unique = new Map<string, InstrumentRef>();
-  for (const ref of [...searchCash(text), ...found]) {
+  for (const ref of [...matchedCash, ...found]) {
     if (!unique.has(identity(ref))) unique.set(identity(ref), ref);
   }
   const isExact = (ref: InstrumentRef) =>

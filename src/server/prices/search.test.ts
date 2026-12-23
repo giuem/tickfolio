@@ -81,6 +81,13 @@ test("能搜到加密货币和现金", async () => {
 
 test("一个来源失败时用另一个的结果，都失败时报错", async () => {
   const replies = { [EASTMONEY]: suggest(["AStock", "600519", "贵州茅台"]) };
-  expect(await search("茅台", replies)).toEqual(["stock CN 600519 贵州茅台 CNY", "不全"]);
+  expect(await search("600519", replies)).toEqual(["stock CN 600519 贵州茅台 CNY", "不全"]);
+  await expect(search("600519", {})).rejects.toThrow("暂时搜索不了");
+});
+
+test("用中文搜索时不问 Yahoo，它不接受中文", async () => {
+  const replies = { [EASTMONEY]: suggest(["AStock", "600519", "贵州茅台"]) };
+  expect(await search("茅台", replies)).toEqual(["stock CN 600519 贵州茅台 CNY"]);
   await expect(search("茅台", {})).rejects.toThrow("暂时搜索不了");
+  expect(await search("人民币", {})).toEqual(["cash  CNY 人民币现金 CNY", "不全"]);
 });
