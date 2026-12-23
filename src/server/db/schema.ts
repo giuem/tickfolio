@@ -5,6 +5,7 @@ import {
   check,
   date,
   index,
+  integer,
   jsonb,
   numeric,
   pgEnum,
@@ -46,6 +47,12 @@ export const accounts = pgTable("accounts", {
   credentials: text(),
   schedule: syncSchedule().notNull().default("default"),
   status: accountStatus().notNull().default("active"),
+  /** 下一次自动更新的时间。为空表示只手动更新，或等待重新连接。 */
+  nextSyncAt: moment(),
+  /** 在此之前不再请求平台，手动更新也一样。 */
+  blockedUntil: moment(),
+  /** 连续失败次数，用来计算退避时间。 */
+  failureCount: integer().notNull().default(0),
   lastSuccessAt: moment(),
   lastError: text(),
   lastErrorAt: moment(),

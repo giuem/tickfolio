@@ -1,0 +1,133 @@
+import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { eq, sql } from "drizzle-orm";
+import { PgBoss } from "pg-boss";
+import { expect, onTestFinished, test, vi } from "vite-plus/test";
+import { connectAccount, type SyncDeps } from "../accounts/sync";
+import { accounts, snapshots } from "../db/schema";
+import { createTestDatabase } from "../db/testing";
+import { RateLimitedError } from "../providers/errors";
+import { createMemoryProvider } from "../providers/testing";
+import { JobEngine } from "./engine";
+
+async function setup() {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { provider, state } = createMemoryProvider();
+  const { db, url } = await createTestDatabase();
+  const deps: SyncDeps = { db, key: randomBytes(32), fetch, findProvider: () => provider };
+  const id = await connectAccount(deps, provider, { name: "主账户" }, { apiKey: "good-key" });
+  state.calls = 0;
+  const start = async () => {
+    const engine = new JobEngine(url, deps);
+    await engine.start();
+    onTestFinished(() => engine.stop(0).catch(() => {}));
+    return engine;
+  };
+  /** 连接后 1 分钟内不能再次更新，测试里直接跳过。 */
+  const unblock = () => db.update(accounts).set({ blockedUntil: null });
+  const makeDue = () =>
+    db.update(accounts).set({ blockedUntil: null, nextSyncAt: new Date(Date.now() - 1000) });
+  const idle = (engine: JobEngine) =>
+    vi.waitFor(async () => expect((await engine.syncingAccounts()).size).toBe(0), 8_000);
+  const countSnapshots = () => db.$count(snapshots);
+  return { db, url, id, state, start, unblock, makeDue, idle, countSnapshots };
+}
+
+test("同时触发多次，只执行一次", async () => {
+  const { id, state, start, unblock, idle, countSnapshots } = await setup();
+  const engine = await start();
+  await unblock();
+  state.beforeReply = () => sleep(300);
+  const requests = Array.from({ length: 10 }, () => engine.requestSync(id));
+  expect(new Set((await Promise.all(requests)).map((r) => r.state))).toEqual(new Set(["syncing"]));
+  await vi.waitFor(() => expect(state.calls).toBe(1), 5_000);
+  expect(await engine.requestSync(id)).toEqual({ state: "syncing" });
+  await idle(engine);
+  expect(state.calls).toBe(1);
+  expect(await countSnapshots()).toBe(2);
+});
+
+test("到时间的账户自动更新，没到时间和停用的不更新", async () => {
+  const { db, id, state, start, makeDue, idle } = await setup();
+  const engine = await start();
+  await engine.enqueueDue();
+  await sleep(1_500);
+  expect(state.calls).toBe(0);
+
+  await makeDue();
+  await db.update(accounts).set({ status: "disabled" }).where(eq(accounts.id, id));
+  await engine.enqueueDue();
+  expect((await engine.syncingAccounts()).size).toBe(0);
+
+  await db.update(accounts).set({ status: "active" }).where(eq(accounts.id, id));
+  await engine.enqueueDue();
+  await idle(engine);
+  expect(state.calls).toBe(1);
+  await engine.enqueueDue();
+  expect((await engine.syncingAccounts()).size).toBe(0);
+});
+
+test("手动更新遵守最短间隔和平台的限流时间", async () => {
+  const { id, state, start, unblock, idle } = await setup();
+  const engine = await start();
+  expect(await engine.requestSync(id)).toMatchObject({ state: "too_soon" });
+
+  await unblock();
+  const retryAt = new Date(Date.now() + 3_600_000);
+  state.failWith = new RateLimitedError("请求过于频繁。", retryAt);
+  await engine.requestSync(id);
+  await idle(engine);
+  expect(await engine.requestSync(id)).toEqual({ state: "too_soon", retryAt });
+});
+
+test("停止时等正在跑的任务完成", async () => {
+  const { id, state, start, unblock, countSnapshots } = await setup();
+  const engine = await start();
+  await unblock();
+  state.beforeReply = () => sleep(800);
+  await engine.requestSync(id);
+  await vi.waitFor(() => expect(state.calls).toBe(1), 5_000);
+  await engine.stop();
+  expect(await countSnapshots()).toBe(2);
+});
+
+test("停止超时的任务，重启后重新执行", async () => {
+  const { id, state, start, unblock, idle, countSnapshots } = await setup();
+  const first = await start();
+  await unblock();
+  let release = () => {};
+  state.beforeReply = () => new Promise<void>((resolve) => (release = resolve));
+  await first.requestSync(id);
+  await vi.waitFor(() => expect(state.calls).toBe(1), 5_000);
+  await first.stop(200);
+  state.failWith = new Error("旧进程已经停止");
+  release();
+  await sleep(50);
+  state.failWith = undefined;
+  state.beforeReply = async () => {};
+  await unblock();
+
+  await idle(await start());
+  expect(state.calls).toBe(2);
+  expect(await countSnapshots()).toBe(2);
+});
+
+test("进程崩溃时没做完的任务，重启后重新执行", async () => {
+  const { db, url, id, state, start, unblock, idle } = await setup();
+  const engine = await start();
+  await engine.stop();
+  await unblock();
+  // 取走任务后不再心跳，相当于进程被强制结束。
+  const crashed = new PgBoss({ connectionString: url, schedule: false, supervise: false });
+  await crashed.start();
+  onTestFinished(() => crashed.stop({ graceful: false }));
+  await crashed.send("sync-account", { accountId: id }, { singletonKey: String(id) });
+  expect(await crashed.fetch("sync-account")).toHaveLength(1);
+  await db.execute(sql`
+    update pgboss.job set heartbeat_on = now() - interval '5 minutes' where name = 'sync-account'
+  `);
+  await crashed.supervise("sync-account");
+
+  await idle(await start());
+  expect(state.calls).toBe(1);
+});

@@ -10,7 +10,8 @@ RUN vp build
 # Nitro 会把运行时依赖一起打包进 .output，不需要 node_modules。
 FROM node:26.15.1-trixie-slim
 WORKDIR /app
-ENV NODE_ENV=production PORT=3000
+# 停止时最多等 30 秒，让正在跑的更新任务完成。
+ENV NODE_ENV=production PORT=3000 SERVER_SHUTDOWN_TIMEOUT=30
 COPY --from=build /app/.output ./.output
 COPY drizzle ./drizzle
 USER node

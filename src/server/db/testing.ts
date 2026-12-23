@@ -35,8 +35,12 @@ export async function createEmptyDb() {
   return { db, url: url.href };
 }
 
+export async function createTestDatabase() {
+  const database = await createEmptyDb();
+  await migrateDatabase(database.db);
+  return database;
+}
+
 export async function createTestDb() {
-  const { db } = await createEmptyDb();
-  await migrateDatabase(db);
-  return db;
+  return (await createTestDatabase()).db;
 }

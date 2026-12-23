@@ -1,9 +1,10 @@
-import { and, eq, ne } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Database } from "../db/client";
 import { accounts } from "../db/schema";
 import { toProviderError, type ProviderError } from "../providers/errors";
 import type { PositionProvider } from "../providers/types";
 import { decryptCredentials, encryptCredentials } from "./credentials";
+import { planNextSync } from "./schedule";
 import { type Transaction, writePlatformCashFlows, writeSnapshot } from "./snapshots";
 
 export interface SyncDeps {
@@ -46,12 +47,21 @@ async function save(
   tx: Transaction,
   accountId: number,
   { now, positions, warnings, flows }: Awaited<ReturnType<typeof collect>>,
+  provider: PositionProvider,
 ) {
   await writeSnapshot(tx, { accountId, takenAt: now, source: "sync", positions });
   await writePlatformCashFlows(tx, accountId, flows);
+  // 用户可能在更新期间改了频率，所以以现在的设置为准。
+  const [account] = await tx.select().from(accounts).where(eq(accounts.id, accountId));
   await tx
     .update(accounts)
-    .set({ lastSuccessAt: now, lastError: null, lastErrorAt: null, warnings })
+    .set({
+      ...planNextSync(account!, provider.schedule, now),
+      lastSuccessAt: now,
+      lastError: null,
+      lastErrorAt: null,
+      warnings,
+    })
     .where(eq(accounts.id, accountId));
 }
 
@@ -80,7 +90,7 @@ export async function connectAccount(
         createdAt: result.now,
       })
       .returning({ id: accounts.id });
-    await save(tx, row!.id, result);
+    await save(tx, row!.id, result, provider);
     return row!.id;
   });
 }
@@ -96,7 +106,7 @@ export async function reconnectAccount(deps: SyncDeps, accountId: number, input:
       .update(accounts)
       .set({ credentials: encryptCredentials(credentials, deps.key), status: "active" })
       .where(eq(accounts.id, accountId));
-    await save(tx, accountId, result);
+    await save(tx, accountId, result, provider);
   });
 }
 
@@ -140,21 +150,24 @@ export async function syncAccount(
   try {
     const credentials = await loadCredentials(deps, accountId, provider);
     const result = await collect(deps, provider, credentials, flowsSince(account));
-    await deps.db.transaction((tx) => save(tx, accountId, result));
+    await deps.db.transaction((tx) => save(tx, accountId, result, provider));
     return undefined;
   } catch (cause) {
     const error = toProviderError(cause);
     console.error(`账户 ${accountId}（${provider.name}）更新失败`, error);
+    const now = new Date();
     await deps.db
       .update(accounts)
-      .set({ lastError: error.message, lastErrorAt: new Date() })
+      .set({
+        ...planNextSync(account, provider.schedule, now, error),
+        lastError: error.message,
+        lastErrorAt: now,
+        // 更新期间用户可能刚好停用了账户，不要覆盖。
+        ...(error.kind === "credentials" && {
+          status: sql`case when ${accounts.status} = 'disabled' then ${accounts.status} else 'reauth_required' end`,
+        }),
+      })
       .where(eq(accounts.id, accountId));
-    if (error.kind === "credentials") {
-      await deps.db
-        .update(accounts)
-        .set({ status: "reauth_required" })
-        .where(and(eq(accounts.id, accountId), ne(accounts.status, "disabled")));
-    }
     return error;
   }
 }
