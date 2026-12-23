@@ -2,6 +2,10 @@ import { z } from "zod";
 
 const envSchema = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+  CREDENTIALS_KEY: z
+    .base64()
+    .transform((text) => Buffer.from(text, "base64"))
+    .refine((key) => key.length === 32, "需要 32 字节，用 openssl rand -base64 32 生成"),
 });
 
 export function parseEnv(source: Record<string, string | undefined>) {

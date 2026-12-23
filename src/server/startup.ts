@@ -7,7 +7,7 @@ export default definePlugin(async (app) => {
   try {
     await migrateDatabase(getDb());
   } catch (error) {
-    console.error("数据库迁移失败，应用退出", error);
+    console.error("启动失败，应用退出", error);
     process.exit(1);
   }
   app.hooks.hook("close", () => void closeDb());

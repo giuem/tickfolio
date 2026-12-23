@@ -1,0 +1,91 @@
+import type { z } from "zod";
+import type { Decimal } from "../decimal";
+import type { instruments } from "../db/schema";
+
+type InstrumentRow = typeof instruments.$inferInsert;
+
+/** 用来找到或新建资产的信息。 */
+export type InstrumentRef = Pick<InstrumentRow, "kind" | "symbol" | "name" | "currency"> &
+  Partial<Pick<InstrumentRow, "market" | "contractAddress">>;
+
+export type ProviderPosition = {
+  instrument: InstrumentRef;
+  group?: { key: string; name: string };
+} & (
+  | {
+      /** 负债为负。期权已经乘过合约乘数。 */
+      quantity: Decimal;
+      /** 平台给出的单价，用资产的计价货币。没有行情源的资产靠它估值。 */
+      price?: Decimal;
+    }
+  | { amount: Decimal; amountCurrency: string }
+);
+
+export interface PositionSnapshot {
+  positions: ProviderPosition[];
+  /** 不影响同步、但用户应该知道的事，例如 key 带有提币权限。 */
+  warnings?: string[];
+}
+
+export interface ProviderCashFlow {
+  /** 平台流水号，同一账户内唯一。 */
+  externalId: string;
+  occurredAt: Date;
+  instrument: InstrumentRef;
+  /** 流入为正，单位是资产数量。 */
+  amount: Decimal;
+}
+
+export interface DateRange {
+  from: Date;
+  to: Date;
+}
+
+export interface Context<C> {
+  credentials: C;
+  fetch: typeof fetch;
+  signal: AbortSignal;
+  now: Date;
+}
+
+export interface Field {
+  name: string;
+  label: string;
+  /** 不回显的输入框。 */
+  secret?: boolean;
+  placeholder?: string;
+}
+
+export type Auth<C> =
+  | {
+      type: "oauth";
+      /** 返回要跳转到的授权地址，以及换取令牌时需要的临时数据。 */
+      authorize(request: { redirectUri: string; state: string; fetch: typeof fetch }): Promise<{
+        url: string;
+        pending: Record<string, string>;
+      }>;
+      exchange(callback: {
+        code: string;
+        redirectUri: string;
+        pending: Record<string, string>;
+        fetch: typeof fetch;
+      }): Promise<C>;
+      needsRefresh(credentials: C, now: Date): boolean;
+      refresh(credentials: C, options: { fetch: typeof fetch }): Promise<C>;
+      schema: z.ZodType<C>;
+    }
+  | { type: "fields"; schema: z.ZodType<C>; fields: Field[] }
+  | { type: "none" };
+
+export interface PositionProvider<C = unknown> {
+  id: string;
+  name: string;
+  auth: Auth<C>;
+  /** 连接页上的说明，例如需要勾选哪些权限。 */
+  help?: string;
+  /** 单位是分钟。every 是默认更新频率，minInterval 是两次更新的最短间隔。 */
+  schedule: { every: number; minInterval: number };
+  /** 要么返回完整持仓，要么抛错。任何一个子账户失败都要抛错，否则资产会凭空减少。 */
+  fetchPositions(ctx: Context<C>): Promise<PositionSnapshot>;
+  fetchCashFlows?(ctx: Context<C>, range: DateRange): Promise<ProviderCashFlow[]>;
+}

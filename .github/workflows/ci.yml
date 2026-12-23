@@ -54,6 +54,7 @@ jobs:
     timeout-minutes: 15
     env:
       POSTGRES_PASSWORD: ci-only
+      CREDENTIALS_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: docker/setup-buildx-action@v4.4.1

@@ -8,6 +8,7 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://tickfolio:${POSTGRES_PASSWORD:?请在 .env 中设置}@db:5432/tickfolio
+      CREDENTIALS_KEY: ${CREDENTIALS_KEY:?请在 .env 中设置}
     ports:
       # 默认只监听本机。先在本机设置密码，再改成对外的地址。
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3000}:3000"

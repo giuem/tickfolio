@@ -1,0 +1,160 @@
+import { and, eq, ne } from "drizzle-orm";
+import type { Database } from "../db/client";
+import { accounts } from "../db/schema";
+import { toProviderError, type ProviderError } from "../providers/errors";
+import type { PositionProvider } from "../providers/types";
+import { decryptCredentials, encryptCredentials } from "./credentials";
+import { type Transaction, writePlatformCashFlows, writeSnapshot } from "./snapshots";
+
+export interface SyncDeps {
+  db: Database;
+  key: Buffer;
+  fetch: typeof fetch;
+  findProvider: (id: string) => PositionProvider;
+  signal?: AbortSignal;
+}
+
+/** 平台入账可能延迟，每次多查几天，重复的记录由流水号去重。 */
+const CASH_FLOW_OVERLAP = 7 * 24 * 3_600_000;
+
+type NewAccount = Pick<typeof accounts.$inferInsert, "name" | "schedule">;
+
+/** 解析用户填写的凭证。 */
+function parseInput<C>(provider: PositionProvider<C>, input: unknown): C {
+  return provider.auth.type === "none" ? (undefined as C) : provider.auth.schema.parse(input);
+}
+
+/** 从平台取回一次更新需要的全部数据。任何一步失败都抛错，不返回部分结果。 */
+async function collect<C>(
+  deps: SyncDeps,
+  provider: PositionProvider<C>,
+  credentials: C,
+  flowsSince?: Date,
+) {
+  const now = new Date();
+  const signal = deps.signal ?? new AbortController().signal;
+  const ctx = { credentials, fetch: deps.fetch, signal, now };
+  const { positions, warnings = [] } = await provider.fetchPositions(ctx);
+  // 第一次快照整体算入金，之前的出入金不再重复计算。
+  const flows = flowsSince
+    ? await provider.fetchCashFlows?.(ctx, { from: flowsSince, to: now })
+    : undefined;
+  return { now, positions, warnings, flows: flows ?? [] };
+}
+
+async function save(
+  tx: Transaction,
+  accountId: number,
+  { now, positions, warnings, flows }: Awaited<ReturnType<typeof collect>>,
+) {
+  await writeSnapshot(tx, { accountId, takenAt: now, source: "sync", positions });
+  await writePlatformCashFlows(tx, accountId, flows);
+  await tx
+    .update(accounts)
+    .set({ lastSuccessAt: now, lastError: null, lastErrorAt: null, warnings })
+    .where(eq(accounts.id, accountId));
+}
+
+function flowsSince(account: typeof accounts.$inferSelect) {
+  const last = account.lastSuccessAt?.getTime() ?? 0;
+  return new Date(Math.max(account.createdAt.getTime(), last - CASH_FLOW_OVERLAP));
+}
+
+/** 先用新凭证取一次持仓，成功后才保存账户和第一份快照。 */
+export async function connectAccount(
+  deps: SyncDeps,
+  provider: PositionProvider,
+  account: NewAccount,
+  input: unknown,
+) {
+  const credentials = parseInput(provider, input);
+  const result = await collect(deps, provider, credentials);
+  return deps.db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(accounts)
+      .values({
+        ...account,
+        providerId: provider.id,
+        credentials:
+          provider.auth.type === "none" ? null : encryptCredentials(credentials, deps.key),
+        createdAt: result.now,
+      })
+      .returning({ id: accounts.id });
+    await save(tx, row!.id, result);
+    return row!.id;
+  });
+}
+
+/** 更换凭证，历史数据不变。新凭证不可用时抛错并保留原状。 */
+export async function reconnectAccount(deps: SyncDeps, accountId: number, input: unknown) {
+  const account = await findAccount(deps, accountId);
+  const provider = deps.findProvider(account.providerId);
+  const credentials = parseInput(provider, input);
+  const result = await collect(deps, provider, credentials, flowsSince(account));
+  await deps.db.transaction(async (tx) => {
+    await tx
+      .update(accounts)
+      .set({ credentials: encryptCredentials(credentials, deps.key), status: "active" })
+      .where(eq(accounts.id, accountId));
+    await save(tx, accountId, result);
+  });
+}
+
+async function findAccount({ db }: SyncDeps, accountId: number) {
+  const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId));
+  if (!account) throw new Error(`没有这个账户：${accountId}`);
+  return account;
+}
+
+/**
+ * 取出凭证，需要时先刷新令牌并立即保存。
+ * 刷新期间锁住这一行：很多平台的 refresh token 只能用一次，并发刷新会让其中一个失效。
+ */
+async function loadCredentials(deps: SyncDeps, accountId: number, provider: PositionProvider) {
+  const { auth } = provider;
+  if (auth.type === "none") return undefined;
+  return deps.db.transaction(async (tx) => {
+    const [account] = await tx
+      .select({ credentials: accounts.credentials })
+      .from(accounts)
+      .where(eq(accounts.id, accountId))
+      .for("update");
+    const credentials = auth.schema.parse(decryptCredentials(account!.credentials!, deps.key));
+    if (auth.type !== "oauth" || !auth.needsRefresh(credentials, new Date())) return credentials;
+    const refreshed = await auth.refresh(credentials, { fetch: deps.fetch });
+    await tx
+      .update(accounts)
+      .set({ credentials: encryptCredentials(refreshed, deps.key) })
+      .where(eq(accounts.id, accountId));
+    return refreshed;
+  });
+}
+
+/** 更新一个账户。失败时保留上一次的快照，只记录错误，并把归类后的错误返回给调用方。 */
+export async function syncAccount(
+  deps: SyncDeps,
+  accountId: number,
+): Promise<ProviderError | undefined> {
+  const account = await findAccount(deps, accountId);
+  const provider = deps.findProvider(account.providerId);
+  try {
+    const credentials = await loadCredentials(deps, accountId, provider);
+    const result = await collect(deps, provider, credentials, flowsSince(account));
+    await deps.db.transaction((tx) => save(tx, accountId, result));
+    return undefined;
+  } catch (cause) {
+    const error = toProviderError(cause);
+    console.error(`账户 ${accountId}（${provider.name}）更新失败`, error);
+    await deps.db
+      .update(accounts)
+      .set({ lastError: error.message, lastErrorAt: new Date() })
+      .where(eq(accounts.id, accountId));
+    if (error.kind === "credentials") {
+      await deps.db
+        .update(accounts)
+        .set({ status: "reauth_required" })
+        .where(and(eq(accounts.id, accountId), ne(accounts.status, "disabled")));
+    }
+    return error;
+  }
+}
