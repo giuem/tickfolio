@@ -11,6 +11,20 @@ export default defineConfig({
   lint: {
     ignorePatterns: ["src/routeTree.gen.ts"],
     options: { typeAware: true, typeCheck: true },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@ui-sdk/**", "@tanstack/charts", "@tanstack/charts/**"],
+              message: "请使用 src/ui 里的组件。",
+            },
+          ],
+        },
+      ],
+    },
+    overrides: [{ files: ["src/ui/**"], rules: { "no-restricted-imports": "off" } }],
   },
   resolve: { tsconfigPaths: true },
   plugins: isTest

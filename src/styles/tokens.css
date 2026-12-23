@@ -24,6 +24,21 @@
   --series-5: #a04f8c;
   --series-6: #71889e;
   --series-7: #a3b0bb;
+  --scrim: #14202b66;
+
+  --size-chart: 11px;
+  --size-caption: 12px;
+  --size-control: 13px;
+  --size-body: 14px;
+  --size-title: 16px;
+  --size-figure: 18px;
+  --size-total: 34px;
+}
+
+@media (min-width: 40rem) {
+  :root {
+    --size-total: 44px;
+  }
 }
 
 :root[data-theme="dark"] {
@@ -51,4 +66,5 @@
   --series-5: #d285bf;
   --series-6: #7d92a6;
   --series-7: #5d6c79;
+  --scrim: #000000a6;
 }

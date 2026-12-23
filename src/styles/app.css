@@ -1,3 +1,5 @@
+/* UI SDK 的层要排在最前，后面的样式才能覆盖它。 */
+@import "@ui-sdk/core/layer.css";
 @import "tailwindcss";
 @import "./tokens.css";
 
@@ -27,15 +29,18 @@
   --color-series-5: var(--series-5);
   --color-series-6: var(--series-6);
   --color-series-7: var(--series-7);
+  --color-scrim: var(--scrim);
 
   --font-sans:
     -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
     "Noto Sans CJK SC", sans-serif;
-  --text-caption: 12px;
-  --text-body: 14px;
-  --text-title: 16px;
-  --text-figure: 18px;
-  --text-total: 44px;
+  --text-chart: var(--size-chart);
+  --text-caption: var(--size-caption);
+  --text-control: var(--size-control);
+  --text-body: var(--size-body);
+  --text-title: var(--size-title);
+  --text-figure: var(--size-figure);
+  --text-total: var(--size-total);
   --radius-control: 8px;
 }
 
@@ -43,8 +48,9 @@
   body {
     background: var(--surface);
     color: var(--text);
-    font-size: var(--text-body);
+    font-size: var(--size-body);
     font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
   }
 
   button {
