@@ -1,0 +1,224 @@
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  check,
+  date,
+  index,
+  jsonb,
+  numeric,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+
+const id = () => bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity();
+const ref = () => bigint({ mode: "number" });
+const moment = () => timestamp({ withTimezone: true, mode: "date" });
+/** 日期统一用 YYYY-MM-DD 字符串，按北京时间分界。 */
+const day = () => date({ mode: "string" });
+
+export const accountStatus = pgEnum("account_status", ["active", "reauth_required", "disabled"]);
+export const syncSchedule = pgEnum("sync_schedule", ["default", "hourly", "daily", "manual"]);
+export const instrumentKind = pgEnum("instrument_kind", [
+  "stock",
+  "fund",
+  "crypto",
+  "cash",
+  "option",
+]);
+export const snapshotSource = pgEnum("snapshot_source", ["sync", "manual", "backfill"]);
+export const cashFlowSource = pgEnum("cash_flow_source", ["platform", "inferred", "initial"]);
+export const cashFlowCategory = pgEnum("cash_flow_category", ["transfer", "income"]);
+export const displayCurrency = pgEnum("display_currency", ["USD", "CNY", "HKD"]);
+
+/** 一个已连接的平台。 */
+export const accounts = pgTable("accounts", {
+  id: id(),
+  providerId: text().notNull(),
+  name: text().notNull(),
+  /** AES-256-GCM 密文。手动录入没有凭证。 */
+  credentials: text(),
+  schedule: syncSchedule().notNull().default("default"),
+  status: accountStatus().notNull().default("active"),
+  lastSuccessAt: moment(),
+  lastError: text(),
+  lastErrorAt: moment(),
+  /** 不影响同步的提醒，例如 key 带有交易权限。每次同步成功后整体替换。 */
+  warnings: jsonb().$type<string[]>().notNull().default([]),
+  createdAt: moment().notNull().defaultNow(),
+});
+
+export const instruments = pgTable(
+  "instruments",
+  {
+    id: id(),
+    kind: instrumentKind().notNull(),
+    symbol: text().notNull(),
+    name: text().notNull(),
+    /** 股票是市场（US、HK、CN），链上代币是链名，自定义资产是 CUSTOM，其余为空字符串。 */
+    market: text().notNull().default(""),
+    contractAddress: text(),
+    /** 计价货币。 */
+    currency: text().notNull(),
+  },
+  (t) => [
+    unique("instruments_identity")
+      .on(t.kind, t.market, t.symbol, t.contractAddress)
+      .nullsNotDistinct(),
+  ],
+);
+
+/** 某账户某时刻的完整持仓。只追加，同一时刻以 id 较大的为准。 */
+export const snapshots = pgTable(
+  "snapshots",
+  {
+    id: id(),
+    accountId: ref()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    takenAt: moment().notNull(),
+    source: snapshotSource().notNull(),
+    createdAt: moment().notNull().defaultNow(),
+  },
+  (t) => [index("snapshots_account_taken_at").on(t.accountId, t.takenAt, t.id)],
+);
+
+export const positions = pgTable(
+  "positions",
+  {
+    id: id(),
+    snapshotId: ref()
+      .notNull()
+      .references(() => snapshots.id, { onDelete: "cascade" }),
+    instrumentId: ref()
+      .notNull()
+      .references(() => instruments.id),
+    /** 负债为负。只知道金额的资产为空。 */
+    quantity: numeric(),
+    amount: numeric(),
+    amountCurrency: text(),
+    /** DeFi 仓位分组，普通持仓为空。 */
+    groupKey: text(),
+    groupName: text(),
+  },
+  (t) => [
+    unique("positions_identity").on(t.snapshotId, t.instrumentId, t.groupKey).nullsNotDistinct(),
+    index("positions_instrument").on(t.instrumentId),
+    check("positions_has_value", sql`${t.quantity} is not null or ${t.amount} is not null`),
+    check(
+      "positions_amount_has_currency",
+      sql`(${t.amount} is null) = (${t.amountCurrency} is null)`,
+    ),
+  ],
+);
+
+/** 每个资产每天一条收盘价，另有最多一条最新价。 */
+export const prices = pgTable(
+  "prices",
+  {
+    id: id(),
+    instrumentId: ref()
+      .notNull()
+      .references(() => instruments.id, { onDelete: "cascade" }),
+    date: day().notNull(),
+    price: numeric().notNull(),
+    currency: text().notNull(),
+    source: text().notNull(),
+    isLatest: boolean().notNull().default(false),
+    /** 价格对应的时刻，用来标明沿用的是哪天的价格。 */
+    asOf: moment().notNull(),
+  },
+  (t) => [
+    uniqueIndex("prices_close")
+      .on(t.instrumentId, t.date)
+      .where(sql`not ${t.isLatest}`),
+    uniqueIndex("prices_latest")
+      .on(t.instrumentId)
+      .where(sql`${t.isLatest}`),
+    check("prices_not_negative", sql`${t.price} >= 0`),
+  ],
+);
+
+export const fxRates = pgTable(
+  "fx_rates",
+  {
+    date: day().notNull(),
+    currency: text().notNull(),
+    /** 1 美元可以换多少该货币。 */
+    perUsd: numeric().notNull(),
+    source: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.date, t.currency] }),
+    check("fx_rates_positive", sql`${t.perUsd} > 0`),
+  ],
+);
+
+export const cashFlows = pgTable(
+  "cash_flows",
+  {
+    id: id(),
+    accountId: ref()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    date: day().notNull(),
+    /** 流入为正。单位是 instrument 的数量，法币就是金额，充值 BTC 就是币数。 */
+    amount: numeric().notNull(),
+    instrumentId: ref()
+      .notNull()
+      .references(() => instruments.id),
+    source: cashFlowSource().notNull(),
+    category: cashFlowCategory().notNull().default("transfer"),
+    /** 平台流水号。自动识别的没有。 */
+    externalId: text(),
+  },
+  (t) => [
+    unique("cash_flows_external_id").on(t.accountId, t.externalId),
+    uniqueIndex("cash_flows_derived")
+      .on(t.accountId, t.date)
+      .where(sql`${t.source} <> 'platform'`),
+    index("cash_flows_account_date").on(t.accountId, t.date),
+    check(
+      "cash_flows_platform_has_external_id",
+      sql`(${t.source} = 'platform') = (${t.externalId} is not null)`,
+    ),
+    check(
+      "cash_flows_only_inferred_is_income",
+      sql`${t.category} = 'transfer' or ${t.source} = 'inferred'`,
+    ),
+  ],
+);
+
+/**
+ * 由其他表算出，可以随时重建。
+ *
+ * 每个资产一行，净流入是数量变化乘当日价格，所以包含账户内部的买卖。
+ * instrument 为空的一行是账户层面的差额：内部买卖在这里抵消，分红、利息和手续费在这里计入收益。
+ * 因此任意一组行相加都满足：期初 + 净入金 + 收益 = 期末。
+ */
+export const dailyValues = pgTable(
+  "daily_values",
+  {
+    id: id(),
+    accountId: ref()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    instrumentId: ref().references(() => instruments.id, { onDelete: "cascade" }),
+    date: day().notNull(),
+    currency: displayCurrency().notNull(),
+    value: numeric().notNull(),
+    netFlow: numeric().notNull(),
+    gain: numeric().notNull(),
+  },
+  (t) => [
+    unique("daily_values_identity")
+      .on(t.accountId, t.instrumentId, t.date, t.currency)
+      .nullsNotDistinct(),
+    index("daily_values_currency_date").on(t.currency, t.date),
+  ],
+);

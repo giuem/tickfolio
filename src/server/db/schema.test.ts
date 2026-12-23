@@ -1,0 +1,160 @@
+import { eq, sql } from "drizzle-orm";
+import { expect, test } from "vite-plus/test";
+import type { Database } from "./client";
+import { migrateDatabase } from "./migrate";
+import { accounts, cashFlows, dailyValues, instruments, positions, snapshots } from "./schema";
+import { createEmptyDb, createTestDb } from "./testing";
+
+async function insertAccount(db: Database) {
+  const [account] = await db
+    .insert(accounts)
+    .values({ providerId: "manual", name: "测试账户" })
+    .returning();
+  return account!;
+}
+
+async function insertInstrument(db: Database, symbol = "BTC") {
+  const [instrument] = await db
+    .insert(instruments)
+    .values({ kind: "crypto", symbol, name: symbol, currency: "USD" })
+    .returning();
+  return instrument!;
+}
+
+/** 约束名在 cause 上，drizzle 会把原始错误包一层。 */
+const violates = (constraint: string) => ({
+  cause: expect.objectContaining({ constraint }) as unknown,
+});
+
+test("空库迁移后表结构齐全，重复迁移不报错", async () => {
+  const { db } = await createEmptyDb();
+  await migrateDatabase(db);
+  await migrateDatabase(db);
+  const { rows } = await db.execute<{ table_name: string }>(
+    sql`select table_name from information_schema.tables where table_schema = 'public' order by 1`,
+  );
+  expect(rows.map((row) => row.table_name)).toEqual(
+    expect.arrayContaining([
+      "accounts",
+      "cash_flows",
+      "daily_values",
+      "fx_rates",
+      "instruments",
+      "positions",
+      "prices",
+      "snapshots",
+    ]),
+  );
+});
+
+test("同一账户的平台流水号只能出现一次，不同账户互不影响", async () => {
+  const db = await createTestDb();
+  const [first, second, usd] = [
+    await insertAccount(db),
+    await insertAccount(db),
+    await insertInstrument(db),
+  ];
+  const flow = {
+    date: "2026-12-24",
+    amount: "100",
+    instrumentId: usd.id,
+    source: "platform" as const,
+    externalId: "deposit-1",
+  };
+  await db.insert(cashFlows).values({ ...flow, accountId: first.id });
+  await db.insert(cashFlows).values({ ...flow, accountId: second.id });
+  await expect(db.insert(cashFlows).values({ ...flow, accountId: first.id })).rejects.toMatchObject(
+    violates("cash_flows_external_id"),
+  );
+});
+
+test("平台记录的出入金不能归类为收益", async () => {
+  const db = await createTestDb();
+  const account = await insertAccount(db);
+  const usd = await insertInstrument(db);
+  await expect(
+    db.insert(cashFlows).values({
+      accountId: account.id,
+      date: "2026-12-24",
+      amount: "100",
+      instrumentId: usd.id,
+      source: "platform",
+      category: "income",
+      externalId: "deposit-1",
+    }),
+  ).rejects.toMatchObject(violates("cash_flows_only_inferred_is_income"));
+});
+
+test("持仓可以只有金额，但不能数量和金额都没有", async () => {
+  const db = await createTestDb();
+  const account = await insertAccount(db);
+  const instrument = await insertInstrument(db);
+  const [snapshot] = await db
+    .insert(snapshots)
+    .values({ accountId: account.id, takenAt: new Date(), source: "manual" })
+    .returning();
+  const position = { snapshotId: snapshot!.id, instrumentId: instrument.id };
+  await expect(db.insert(positions).values(position)).rejects.toMatchObject(
+    violates("positions_has_value"),
+  );
+  await expect(db.insert(positions).values({ ...position, amount: "1" })).rejects.toMatchObject(
+    violates("positions_amount_has_currency"),
+  );
+  await db.insert(positions).values({ ...position, amount: "5000", amountCurrency: "CNY" });
+  expect(await db.select().from(positions)).toMatchObject([{ quantity: null, amount: "5000" }]);
+});
+
+test("数量原样保存，不丢精度", async () => {
+  const db = await createTestDb();
+  const account = await insertAccount(db);
+  const instrument = await insertInstrument(db, "SHIB");
+  const [snapshot] = await db
+    .insert(snapshots)
+    .values({ accountId: account.id, takenAt: new Date(), source: "sync" })
+    .returning();
+  const quantity = "123456789012345678901.123456789012345678";
+  await db
+    .insert(positions)
+    .values({ snapshotId: snapshot!.id, instrumentId: instrument.id, quantity });
+  expect((await db.select().from(positions))[0]!.quantity).toBe(quantity);
+});
+
+test("没有合约地址的同名资产视为同一个", async () => {
+  const db = await createTestDb();
+  await insertInstrument(db, "ETH");
+  await expect(insertInstrument(db, "ETH")).rejects.toMatchObject(violates("instruments_identity"));
+});
+
+test("账户层面的差额每天每种货币只有一行", async () => {
+  const db = await createTestDb();
+  const account = await insertAccount(db);
+  const row = {
+    accountId: account.id,
+    date: "2026-12-24",
+    currency: "USD" as const,
+    value: "0",
+    netFlow: "0",
+    gain: "0",
+  };
+  await db.insert(dailyValues).values(row);
+  await expect(db.insert(dailyValues).values(row)).rejects.toMatchObject(
+    violates("daily_values_identity"),
+  );
+});
+
+test("删除账户时一并删除快照和持仓，保留资产", async () => {
+  const db = await createTestDb();
+  const account = await insertAccount(db);
+  const instrument = await insertInstrument(db);
+  const [snapshot] = await db
+    .insert(snapshots)
+    .values({ accountId: account.id, takenAt: new Date(), source: "sync" })
+    .returning();
+  await db
+    .insert(positions)
+    .values({ snapshotId: snapshot!.id, instrumentId: instrument.id, quantity: "1" });
+  await db.delete(accounts).where(eq(accounts.id, account.id));
+  expect(await db.select().from(snapshots)).toEqual([]);
+  expect(await db.select().from(positions)).toEqual([]);
+  expect(await db.select().from(instruments)).toHaveLength(1);
+});

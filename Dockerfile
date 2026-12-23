@@ -12,6 +12,7 @@ FROM node:26.15.1-trixie-slim
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000
 COPY --from=build /app/.output ./.output
+COPY drizzle ./drizzle
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=6s --start-period=10s \

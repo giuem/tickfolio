@@ -8,12 +8,15 @@
     "build": "vp build",
     "check": "vp check",
     "test": "vp test run",
+    "db": "docker compose -f compose.dev.yaml up --detach --wait",
+    "db:generate": "drizzle-kit generate",
     "start": "node .output/server/index.mjs"
   },
   "dependencies": {
     "@solidjs/web": "2.0.6",
     "@tanstack/solid-router": "2.0.0-rc.12",
     "@tanstack/solid-start": "2.0.0-rc.12",
+    "decimal.js": "10.6.0",
     "drizzle-orm": "0.45.4",
     "pg": "8.23.1",
     "solid-js": "2.0.6",
@@ -24,6 +27,7 @@
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
     "nitro": "3.0.261221-rc",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",

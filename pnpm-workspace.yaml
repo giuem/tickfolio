@@ -4,3 +4,7 @@ catalog:
 
 overrides:
   vite: "catalog:"
+
+# esbuild 由 drizzle-kit 带入，不执行安装脚本也能用。
+allowBuilds:
+  esbuild: false

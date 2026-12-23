@@ -1,0 +1,22 @@
+# 本地开发和测试用的数据库。正式部署用 compose.yaml。
+name: tickfolio-dev
+
+services:
+  db:
+    image: postgres:18-trixie
+    environment:
+      POSTGRES_USER: tickfolio
+      POSTGRES_DB: tickfolio
+      POSTGRES_PASSWORD: tickfolio
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tickfolio"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  db:

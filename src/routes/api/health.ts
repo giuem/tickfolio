@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/solid-router";
 import { sql } from "drizzle-orm";
-import { getDb } from "~/server/db";
+import { getDb } from "~/server/db/client";
 import { checkHealth } from "~/server/health";
 
 export const Route = createFileRoute("/api/health")({
