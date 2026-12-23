@@ -23,6 +23,8 @@ export type ProviderPosition = {
 
 export interface PositionSnapshot {
   positions: ProviderPosition[];
+  /** 平台自己给出的总资产。和我们算出的相差超过 1% 时提醒，用来发现漏掉的子账户。 */
+  reportedTotal?: { amount: Decimal; currency: string };
   /** 不影响同步、但用户应该知道的事，例如 key 带有提币权限。 */
   warnings?: string[];
 }

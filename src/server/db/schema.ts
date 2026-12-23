@@ -73,6 +73,10 @@ export const instruments = pgTable(
     contractAddress: text(),
     /** 计价货币。 */
     currency: text().notNull(),
+    /** 下一次取价格的时间，为空表示马上取。 */
+    nextPriceAt: moment(),
+    /** 已经向行情源要过从这天开始的历史价格。 */
+    pricesSince: day(),
   },
   (t) => [
     unique("instruments_identity")
@@ -152,6 +156,25 @@ export const prices = pgTable(
   ],
 );
 
+/** 拆股和合股。价格都存原始价，由这里的比例换算持仓数量。 */
+export const splits = pgTable(
+  "splits",
+  {
+    instrumentId: ref()
+      .notNull()
+      .references(() => instruments.id, { onDelete: "cascade" }),
+    /** 生效时刻，也就是当天开盘。 */
+    effectiveAt: moment().notNull(),
+    /** 1 股变成多少股。 */
+    ratio: numeric().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.instrumentId, t.effectiveAt] }),
+    check("splits_positive", sql`${t.ratio} > 0`),
+  ],
+);
+
+/** USDT 也当作货币，因为交易所的价格以它计价，而它并不总等于 1 美元。 */
 export const fxRates = pgTable(
   "fx_rates",
   {

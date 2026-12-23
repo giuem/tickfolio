@@ -8,7 +8,7 @@ import { accounts, cashFlows, instruments, positions, snapshots } from "../db/sc
 import { createTestDb } from "../db/testing";
 import { Decimal } from "../decimal";
 import { CredentialsError, RateLimitedError } from "../providers/errors";
-import { createMemoryProvider } from "../providers/testing";
+import { createMemoryProvider, replay } from "../providers/testing";
 import type { PositionProvider } from "../providers/types";
 import { decryptCredentials, encryptCredentials } from "./credentials";
 import { connectAccount, reconnectAccount, syncAccount, type SyncDeps } from "./sync";
@@ -16,7 +16,7 @@ import { connectAccount, reconnectAccount, syncAccount, type SyncDeps } from "./
 async function createDeps(provider: PositionProvider): Promise<SyncDeps> {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const db = await createTestDb();
-  return { db, key: randomBytes(32), fetch, findProvider: () => provider };
+  return { db, key: randomBytes(32), fetch: replay({}).fetch, findProvider: () => provider };
 }
 
 /** 账户最新一份快照里的持仓。 */

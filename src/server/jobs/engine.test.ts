@@ -7,13 +7,14 @@ import { connectAccount, type SyncDeps } from "../accounts/sync";
 import { accounts, snapshots } from "../db/schema";
 import { createTestDatabase } from "../db/testing";
 import { RateLimitedError } from "../providers/errors";
-import { createMemoryProvider } from "../providers/testing";
+import { createMemoryProvider, replay } from "../providers/testing";
 import { JobEngine } from "./engine";
 
 async function setup() {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const { provider, state } = createMemoryProvider();
   const { db, url } = await createTestDatabase();
+  const { fetch } = replay({});
   const deps: SyncDeps = { db, key: randomBytes(32), fetch, findProvider: () => provider };
   const id = await connectAccount(deps, provider, { name: "主账户" }, { apiKey: "good-key" });
   state.calls = 0;

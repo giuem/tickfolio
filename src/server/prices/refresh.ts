@@ -1,0 +1,221 @@
+import { and, eq, inArray, isNull, lte, min, or, sql } from "drizzle-orm";
+import { addDays, toDay } from "../calendar";
+import type { Database } from "../db/client";
+import { fxRates, instruments, positions, prices, snapshots, splits } from "../db/schema";
+import { TemporaryError } from "../providers/errors";
+import { fxSourceGroups } from "./fx";
+import { isMarket, nextCryptoCheck, nextFundCheck, nextStockCheck } from "./sessions";
+import { firstSuccess, sourcesFor } from "./sources";
+import type { PriceHistory, SourceContext } from "./types";
+
+type InstrumentRow = typeof instruments.$inferSelect;
+export interface PriceDeps {
+  db: Database;
+  fetch: typeof fetch;
+  signal?: AbortSignal;
+}
+
+/** 重新取最近几天，补上遗漏的交易日和被更正的价格。 */
+const OVERLAP_DAYS = 7;
+/** 往前多取几天，保证最早那天遇到长假也有价格可用。 */
+const LEAD_DAYS = 14;
+const RETRY_AFTER = 5 * 60_000;
+const CONCURRENCY = 4;
+
+function nextCheck({ kind, market }: InstrumentRow, now: Date) {
+  if (kind === "stock" && isMarket(market)) return nextStockCheck(market, now);
+  return kind === "fund" ? nextFundCheck(now) : nextCryptoCheck(now);
+}
+
+/** 每个账户最新快照里的资产，也就是现在还持有的。 */
+const heldInstruments = sql`(
+  select ${positions.instrumentId} from ${positions}
+  where ${positions.snapshotId} in (
+    select distinct on (${snapshots.accountId}) ${snapshots.id} from ${snapshots}
+    order by ${snapshots.accountId}, ${snapshots.takenAt} desc, ${snapshots.id} desc
+  )
+)`;
+
+/** 这个资产最早需要从哪天开始的价格。 */
+async function firstDayNeeded(db: Database, instrumentId: number, now: Date) {
+  const [row] = await db
+    .select({ first: min(snapshots.takenAt) })
+    .from(positions)
+    .innerJoin(snapshots, eq(snapshots.id, positions.snapshotId))
+    .where(eq(positions.instrumentId, instrumentId));
+  return addDays(toDay(row?.first ?? now), -LEAD_DAYS);
+}
+
+async function saveHistory(
+  db: Database,
+  instrumentId: number,
+  source: string,
+  history: PriceHistory,
+) {
+  const changed: string[] = [];
+  const toRow = (point: PriceHistory["closes"][number], isLatest: boolean) => ({
+    instrumentId,
+    date: point.day,
+    price: point.price.toString(),
+    currency: history.currency,
+    source,
+    isLatest,
+    asOf: point.asOf,
+  });
+  const incoming = {
+    price: sql`excluded.price`,
+    currency: sql`excluded.currency`,
+    source: sql`excluded.source`,
+    asOf: sql`excluded.as_of`,
+  };
+  await db.transaction(async (tx) => {
+    if (history.closes.length > 0) {
+      const rows = await tx
+        .insert(prices)
+        .values(history.closes.map((point) => toRow(point, false)))
+        .onConflictDoUpdate({
+          target: [prices.instrumentId, prices.date],
+          targetWhere: sql`not ${prices.isLatest}`,
+          set: incoming,
+          // 手动填的价格不覆盖。没有变化的不更新，也就不用重算。
+          setWhere: sql`${prices.source} <> 'manual' and (${prices.price}, ${prices.currency}) is distinct from (excluded.price, excluded.currency)`,
+        })
+        .returning({ date: prices.date });
+      changed.push(...rows.map((row) => row.date));
+    }
+    if (history.latest) {
+      const rows = await tx
+        .insert(prices)
+        .values(toRow(history.latest, true))
+        .onConflictDoUpdate({
+          target: [prices.instrumentId],
+          targetWhere: sql`${prices.isLatest}`,
+          set: { ...incoming, date: sql`excluded.date` },
+          setWhere: sql`excluded.as_of >= ${prices.asOf}`,
+        })
+        .returning({ date: prices.date });
+      changed.push(...rows.map((row) => row.date));
+    }
+    if (history.splits && history.splits.length > 0) {
+      const rows = await tx
+        .insert(splits)
+        .values(
+          history.splits.map(({ effectiveAt, ratio }) => ({
+            instrumentId,
+            effectiveAt,
+            ratio: ratio.toString(),
+          })),
+        )
+        .onConflictDoNothing()
+        .returning();
+      changed.push(...rows.map((row) => toDay(row.effectiveAt)));
+    }
+  });
+  return changed.toSorted()[0];
+}
+
+/** 更新一个资产的价格，返回从哪天开始有变化。所有源都失败时沿用旧价格，稍后再试。 */
+export async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
+  const now = new Date();
+  const { db } = deps;
+  const needed = await firstDayNeeded(db, instrument.id, now);
+  const covered = instrument.pricesSince !== null && instrument.pricesSince <= needed;
+  const from = covered ? addDays(toDay(now), -OVERLAP_DAYS) : needed;
+  const ctx: SourceContext = { fetch: deps.fetch, signal: deps.signal, now };
+  try {
+    const { source, result } = await firstSuccess(sourcesFor(instrument), async (candidate) => {
+      const history = await candidate.load(ctx, instrument, from);
+      if (!history.latest) throw new TemporaryError(`${candidate.id} 没有返回价格。`);
+      return history;
+    });
+    const changedFrom = await saveHistory(db, instrument.id, source, result);
+    await db
+      .update(instruments)
+      .set({
+        nextPriceAt: nextCheck(instrument, now),
+        pricesSince: covered ? instrument.pricesSince : from,
+      })
+      .where(eq(instruments.id, instrument.id));
+    return changedFrom;
+  } catch (error) {
+    console.error(`${instrument.symbol} 的价格更新失败，沿用旧价格`, error);
+    await db
+      .update(instruments)
+      .set({ nextPriceAt: new Date(now.getTime() + RETRY_AFTER) })
+      .where(eq(instruments.id, instrument.id));
+    return undefined;
+  }
+}
+
+/** 更新到时间的持有资产。返回有变化的资产和各自最早变化的日期。 */
+export async function refreshDuePrices(deps: PriceDeps, only?: number[]) {
+  const candidates = await deps.db
+    .select()
+    .from(instruments)
+    .where(
+      only
+        ? inArray(instruments.id, only)
+        : and(
+            sql`${instruments.id} in ${heldInstruments}`,
+            or(isNull(instruments.nextPriceAt), lte(instruments.nextPriceAt, new Date())),
+          ),
+    );
+  const queue = candidates.filter((instrument) => sourcesFor(instrument).length > 0);
+  const changes = new Map<number, string>();
+  await Promise.all(
+    Array.from({ length: CONCURRENCY }, async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const changedFrom = await refreshInstrument(deps, next);
+        if (changedFrom) changes.set(next.id, changedFrom);
+      }
+    }),
+  );
+  return changes;
+}
+
+/** 更新汇率，返回从哪天开始有变化。某一组失败时沿用旧汇率，不影响另一组。 */
+export async function refreshFxRates(deps: PriceDeps) {
+  const { db } = deps;
+  const now = new Date();
+  const ctx: SourceContext = { fetch: deps.fetch, signal: deps.signal, now };
+  const [first] = await db.select({ takenAt: min(snapshots.takenAt) }).from(snapshots);
+  const needed = addDays(toDay(first?.takenAt ?? now), -LEAD_DAYS);
+  const changed: string[] = [];
+  let complete = true;
+  for (const { probe, sources } of fxSourceGroups) {
+    const [earliest] = await db
+      .select({ day: min(fxRates.date) })
+      .from(fxRates)
+      .where(eq(fxRates.currency, probe));
+    const covered = earliest?.day && earliest.day <= addDays(needed, OVERLAP_DAYS);
+    const from = covered ? addDays(toDay(now), -OVERLAP_DAYS) : needed;
+    try {
+      const { source, result } = await firstSuccess(sources, async (candidate) => {
+        const rates = await candidate.load(ctx, from);
+        if (rates.length === 0) throw new TemporaryError(`${candidate.id} 没有返回汇率。`);
+        return rates;
+      });
+      const rows = await db
+        .insert(fxRates)
+        .values(
+          result.map(({ day, currency, perUsd }) => ({
+            date: day,
+            currency,
+            perUsd: perUsd.toString(),
+            source,
+          })),
+        )
+        .onConflictDoUpdate({
+          target: [fxRates.date, fxRates.currency],
+          set: { perUsd: sql`excluded.per_usd`, source: sql`excluded.source` },
+          setWhere: sql`${fxRates.perUsd} is distinct from excluded.per_usd`,
+        })
+        .returning({ date: fxRates.date });
+      changed.push(...rows.map((row) => row.date));
+    } catch (error) {
+      complete = false;
+      console.error("汇率更新失败，沿用旧汇率", error);
+    }
+  }
+  return { changedFrom: changed.toSorted()[0], complete };
+}

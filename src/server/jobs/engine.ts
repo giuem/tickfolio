@@ -2,11 +2,14 @@ import { and, eq, lte } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { syncAccount, type SyncDeps } from "../accounts/sync";
 import { accounts } from "../db/schema";
+import { refreshDuePrices, refreshFxRates } from "../prices/refresh";
 
 const SYNC = "sync-account";
 const TICK = 30_000;
 /** 比 Nitro 的停止时限（SERVER_SHUTDOWN_TIMEOUT）短，留时间关闭连接。 */
 const STOP_TIMEOUT = 25_000;
+const FX_INTERVAL = 6 * 3_600_000;
+const FX_RETRY = 10 * 60_000;
 
 export type SyncRequest =
   | { state: "syncing" }
@@ -17,7 +20,10 @@ export type SyncRequest =
 export class JobEngine {
   readonly #boss: PgBoss;
   readonly #deps: SyncDeps;
+  readonly #stopping = new AbortController();
   #timer: NodeJS.Timeout | undefined;
+  #refreshing: Promise<void> | undefined;
+  #nextFxAt = 0;
 
   constructor(connectionString: string, deps: SyncDeps) {
     this.#deps = deps;
@@ -40,15 +46,37 @@ export class JobEngine {
       { localConcurrency: 4, pollingIntervalSeconds: 1 },
       async ([job]) => this.#sync(job!.data.accountId, job!.signal),
     );
-    const tick = () =>
+    const tick = () => {
       this.enqueueDue().catch((error: unknown) => console.error("安排更新失败", error));
-    await tick();
-    this.#timer = setInterval(() => void tick(), TICK);
+      void this.refreshPrices();
+    };
+    tick();
+    this.#timer = setInterval(tick, TICK);
+  }
+
+  /** 更新到时间的价格和汇率。该不该更新由数据库里的时间决定，中断后下一轮会补上，所以不需要排队。 */
+  refreshPrices() {
+    this.#refreshing ??= this.#refreshPrices()
+      .catch((error: unknown) => console.error("更新价格失败", error))
+      .finally(() => (this.#refreshing = undefined));
+    return this.#refreshing;
+  }
+
+  async #refreshPrices() {
+    const { db, fetch } = this.#deps;
+    const deps = { db, fetch, signal: this.#stopping.signal };
+    if (Date.now() >= this.#nextFxAt) {
+      const { complete } = await refreshFxRates(deps);
+      this.#nextFxAt = Date.now() + (complete ? FX_INTERVAL : FX_RETRY);
+    }
+    await refreshDuePrices(deps);
   }
 
   /** 等正在跑的任务完成。超时的任务会中断，下次启动后重新执行。 */
   async stop(timeout = STOP_TIMEOUT) {
     clearInterval(this.#timer);
+    this.#stopping.abort();
+    await this.#refreshing;
     await this.#boss.stop({ graceful: true, timeout });
   }
 
@@ -57,6 +85,7 @@ export class JobEngine {
     if (account?.status !== "active" || isBlocked(account)) return;
     await syncAccount({ ...this.#deps, signal }, accountId);
     signal.throwIfAborted();
+    void this.refreshPrices();
   }
 
   async #findAccount(accountId: number) {

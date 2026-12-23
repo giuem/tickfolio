@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "../db/client";
 import { cashFlows, instruments, positions, snapshots } from "../db/schema";
 import { toDay } from "../calendar";
+import { savePlatformPrices } from "../prices/platform";
 import type { InstrumentRef, ProviderCashFlow, ProviderPosition } from "../providers/types";
 
 export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -73,7 +74,8 @@ export async function writeSnapshot(
     items.map((item) => item.instrument),
   );
   const [row] = await tx.insert(snapshots).values(values).returning({ id: snapshots.id });
-  const rows = mergePositions(items, idOf).map(({ instrumentId, position }) => {
+  const merged = mergePositions(items, idOf);
+  const rows = merged.map(({ instrumentId, position }) => {
     const shared = {
       snapshotId: row!.id,
       instrumentId,
@@ -95,6 +97,12 @@ export async function writeSnapshot(
     };
   });
   if (rows.length > 0) await tx.insert(positions).values(rows);
+  const quotes = merged.flatMap(({ instrumentId, position }) =>
+    "quantity" in position && position.price
+      ? [{ instrumentId, price: position.price, currency: position.instrument.currency }]
+      : [],
+  );
+  await savePlatformPrices(tx, snapshot.takenAt, quotes);
   return row!.id;
 }
 
