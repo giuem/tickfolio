@@ -1,5 +1,6 @@
 import { binance } from "./binance";
 import { bitget } from "./bitget";
+import { evm } from "./evm";
 import { gate } from "./gate";
 import { ibkr } from "./ibkr";
 import { longbridge } from "./longbridge";
@@ -15,6 +16,7 @@ const providers = [
   ibkr,
   longbridge,
   okx,
+  evm,
   manual,
 ] as readonly PositionProvider[];
 

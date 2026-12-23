@@ -17,7 +17,9 @@ export async function savePlatformPrices(
 ) {
   if (quotes.length === 0) return;
   const date = toDay(takenAt);
-  const rows = quotes.map(({ instrumentId, price, currency }) => ({
+  // 同一资产可能既在钱包里，又在几个 DeFi 仓位里，而一条语句不能写同一行两次。
+  const unique = new Map(quotes.map((quote) => [quote.instrumentId, quote]));
+  const rows = [...unique.values()].map(({ instrumentId, price, currency }) => ({
     instrumentId,
     price: price.toString(),
     currency,
