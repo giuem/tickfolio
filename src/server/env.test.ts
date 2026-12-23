@@ -19,4 +19,10 @@ describe("parseEnv", () => {
     expect(() => parseEnv({ ...valid, CREDENTIALS_KEY: undefined })).toThrow("CREDENTIALS_KEY");
     expect(() => parseEnv({ ...valid, CREDENTIALS_KEY: "c2hvcnQ=" })).toThrow("32 字节");
   });
+
+  test("APP_URL 可以不填，填了只保留协议和域名", () => {
+    expect(parseEnv({ ...valid, APP_URL: "" }).APP_URL).toBeUndefined();
+    expect(parseEnv({ ...valid, APP_URL: "https://a.example/" }).APP_URL).toBe("https://a.example");
+    expect(() => parseEnv({ ...valid, APP_URL: "a.example" })).toThrow("APP_URL");
+  });
 });

@@ -1,0 +1,372 @@
+import { createHash } from "node:crypto";
+import { expect, test } from "vite-plus/test";
+import { CredentialsError, RateLimitedError, TemporaryError } from "./errors";
+import { longbridge } from "./longbridge";
+import { createContext, describeProvider, replay, type Replies } from "./testing";
+import type { ProviderPosition } from "./types";
+
+const auth = longbridge.auth as Extract<typeof longbridge.auth, { type: "oauth" }>;
+const credentials = {
+  clientId: "client-1",
+  accessToken: "access-token-1",
+  refreshToken: "refresh-token-1",
+  expiresAt: "2027-01-20T00:00:00.000Z",
+};
+const API = "openapi.longbridge.com";
+const OPTION_QUOTES = `POST ${API}/v1/quote/options/quotes`;
+const QUOTES = `POST ${API}/v1/quote/quotes`;
+
+/** 响应照抄官方文档的示例，持仓补充了 A 股、BRK.B 和期权。 */
+const account = {
+  total_cash: "1759070010.72",
+  max_finance_amount: "977582000",
+  remaining_finance_amount: "0",
+  risk_level: "1",
+  margin_call: "2598051051.50",
+  currency: "HKD",
+  net_assets: "24145.90",
+  init_margin: "1540.09",
+  maintenance_margin: "1540.09",
+  buy_power: "1759070.12",
+  cash_infos: [
+    {
+      withdraw_cash: "97592.30",
+      available_cash: "195902464.37",
+      frozen_cash: "11579339.13",
+      settling_cash: "207288537.81",
+      currency: "HKD",
+    },
+    {
+      withdraw_cash: "199893416.74",
+      available_cash: "199893416.74",
+      frozen_cash: "28723.76",
+      settling_cash: "-276806.51",
+      currency: "USD",
+    },
+  ],
+  frozen_transaction_fees: [{ currency: "USD", frozen_transaction_fee: "6.51" }],
+};
+const stock = (symbol: string, quantity: string, currency: string) => ({
+  symbol,
+  symbol_name: symbol,
+  currency,
+  quantity,
+  market: symbol.split(".").at(-1),
+  available_quantity: "0",
+  cost_price: "457.53",
+  init_quantity: "214",
+});
+const fund = {
+  symbol: "HK0000447943",
+  symbol_name: "GAOTENG EMERGING MARKETS PLUS  LONG/SHORT FIXED INCOME ALPHA FUND",
+  currency: "USD",
+  holding_units: "5.000",
+  current_net_asset_value: "12.5",
+  cost_net_asset_value: "0.00",
+  net_asset_value_day: "1649865600",
+};
+const ok = (data: unknown) => ({ code: 0, message: "success", data });
+const holdings = (stocks: unknown[], funds: unknown[]) => ({
+  [`GET ${API}/v1/asset/account`]: ok({ list: [account] }),
+  [`GET ${API}/v1/asset/stock`]: ok({ list: [{ account_channel: "lb", stock_info: stocks }] }),
+  [`GET ${API}/v1/asset/fund`]: ok({ list: [{ account_channel: "lb", fund_info: funds }] }),
+});
+const optionQuote = (symbol: string, multiplier: string) => ({
+  symbol,
+  last_done: "101.250",
+  prev_close: "97.900",
+  timestamp: "1796677200",
+  option_extend: { contract_multiplier: multiplier, contract_type: "A", direction: "C" },
+});
+
+const replies: Replies = {
+  ...holdings(
+    [
+      stock("700.HK", "650", "HKD"),
+      stock("5.HK", "2400", "HKD"),
+      stock("BRK.B.US", "10", "USD"),
+      stock("600519.SH", "100", "CNY"),
+      stock("000001.SZ", "200", "CNH"),
+      stock("AAPL261218C250000.US", "-2", "USD"),
+      stock("D05.SG", "300", "SGD"),
+    ],
+    [fund],
+  ),
+  [OPTION_QUOTES]: ok({
+    secu_quote: [optionQuote("AAPL261218C250000.US", "100")],
+  }),
+  [QUOTES]: ok({
+    secu_quote: [{ symbol: "D05.SG", last_done: "55.10" }],
+  }),
+};
+
+const load = async (from: Replies) => {
+  const { fetch, requests } = replay(from);
+  const snapshot = await longbridge.fetchPositions(createContext(credentials, fetch));
+  const find = (symbol: string) =>
+    snapshot.positions.find((item) => item.instrument.symbol === symbol) as Extract<
+      ProviderPosition,
+      { quantity: unknown }
+    >;
+  return { ...snapshot, requests, find };
+};
+
+describeProvider(longbridge, {
+  credentials,
+  replies,
+  expected: {
+    "cash:HKD": "207481803.5",
+    "cash:USD": "199922140.5",
+    "stock:00700": "650",
+    "stock:00005": "2400",
+    "stock:BRK.B": "10",
+    "stock:600519": "100",
+    "stock:000001": "200",
+    "stock:D05": "300",
+    "option:AAPL261218C00250000": "-200",
+    "fund:HK0000447943": "5",
+  },
+  // 用假令牌请求真实接口得到的响应。
+  credentialsRejected: {
+    status: 401,
+    body: { code: 401102, message: "token verification failed", data: null },
+  },
+  rateLimited: { status: 429, body: { code: 429002, message: "api request is limited" } },
+  optionalRequests: [OPTION_QUOTES, QUOTES],
+});
+
+test("现金的口径能还原平台给出的现金总额", async () => {
+  const { find } = await load(replies);
+  // 0.12885 是示例当时 1 港元兑美元的汇率。
+  const total = find("HKD").quantity.plus(find("USD").quantity.div("0.12885"));
+  expect(total.toFixed(2)).toBe(account.total_cash);
+});
+
+test("融资欠款是负数，离岸人民币记为人民币", async () => {
+  const cash = (currency: string, available_cash: string) => ({
+    currency,
+    available_cash,
+    frozen_cash: "332.19",
+  });
+  const { positions } = await load({
+    ...holdings([], []),
+    [`GET ${API}/v1/asset/account`]: ok({
+      list: [{ ...account, cash_infos: [cash("USD", "-38665.68"), cash("CNH", "0")] }],
+    }),
+  });
+  expect(positions).toMatchObject([
+    { instrument: { kind: "cash", symbol: "USD", name: "美元现金", currency: "USD" } },
+    { instrument: { kind: "cash", symbol: "CNY", name: "人民币现金", currency: "CNY" } },
+  ]);
+  expect(positions.map((item) => "quantity" in item && item.quantity.toString())).toEqual([
+    "-38333.49",
+    "332.19",
+  ]);
+});
+
+test("只有没有行情源的资产带价格，并给出平台总资产", async () => {
+  const { find, reportedTotal, requests } = await load(replies);
+  expect(find("AAPL261218C00250000").price?.toString()).toBe("101.25");
+  expect(find("AAPL261218C00250000").instrument).toMatchObject({ kind: "option", market: "US" });
+  expect(find("D05").price?.toString()).toBe("55.1");
+  expect(find("D05").instrument.market).toBe("SG");
+  expect(find("HK0000447943").price?.toString()).toBe("12.5");
+  expect(find("HK0000447943").instrument.market).toBe("LONGBRIDGE");
+  expect(find("00700").price).toBeUndefined();
+  expect(find("000001").instrument).toMatchObject({ market: "CN", currency: "CNY" });
+  expect(reportedTotal?.amount.toString()).toBe("24145.9");
+  expect(reportedTotal?.currency).toBe("HKD");
+  // 不指定币种时会按币种返回多条重复的资产。
+  expect(requests[0]!.url.search).toBe("?currency=USD");
+});
+
+test("没有期权行情权限时仍然更新数量，并提醒用户", async () => {
+  // 没有真实账户，不知道这个错误对应的状态码，两种都要能处理。
+  for (const status of [200, 500]) {
+    const { find, warnings } = await load({
+      ...replies,
+      [OPTION_QUOTES]: { status, body: { code: 301604, message: "no quote access" } },
+    });
+    expect(find("AAPL261218C00250000").quantity.toString()).toBe("-200");
+    expect(find("AAPL261218C00250000").price).toBeUndefined();
+    expect(warnings).toEqual([
+      "没有取到 AAPL261218C00250000 的最新价格，可能是没有在长桥开通期权行情。",
+    ]);
+  }
+});
+
+test("拆股后的特殊合约按实际乘数计算", async () => {
+  const { find } = await load({
+    ...holdings([stock("TSLA1261218C250000.US", "1", "USD")], []),
+    [OPTION_QUOTES]: ok({
+      secu_quote: [optionQuote("TSLA1261218C250000.US", "150")],
+    }),
+  });
+  expect(find("TSLA1261218C00250000").quantity.toString()).toBe("150");
+});
+
+test("基金净值为 0 时不当作价格，兼容另一种代码写法", async () => {
+  const { symbol: _, ...rest } = fund;
+  const { find } = await load(
+    holdings([], [{ ...rest, counter_id: "UT/FD/HK0000447943", current_net_asset_value: "0" }]),
+  );
+  expect(find("HK0000447943").quantity.toString()).toBe("5");
+  expect(find("HK0000447943").price).toBeUndefined();
+});
+
+test("空账户没有持仓，返回多个账户时报错", async () => {
+  const nothing = { ...fund, holding_units: "" };
+  const empty = {
+    [`GET ${API}/v1/asset/account`]: ok({
+      list: [{ ...account, net_assets: "", cash_infos: null }],
+    }),
+    [`GET ${API}/v1/asset/stock`]: ok({ list: [] }),
+    [`GET ${API}/v1/asset/fund`]: ok({ list: [{ fund_info: null }, { fund_info: [nothing] }] }),
+  };
+  const { positions, reportedTotal } = await load(empty);
+  expect(positions.map((item) => "quantity" in item && item.quantity.toString())).toEqual(["0"]);
+  expect(reportedTotal).toBeUndefined();
+  await expect(
+    load({ ...empty, [`GET ${API}/v1/asset/account`]: ok({ list: [account, account] }) }),
+  ).rejects.toBeInstanceOf(TemporaryError);
+});
+
+test("没有授予读取权限时提示重新连接", async () => {
+  await expect(
+    load({
+      ...replies,
+      [`GET ${API}/v1/asset/account`]: {
+        status: 403,
+        body: { code: 403308, message: "Target API's scope is not in authorized scopes" },
+      },
+    }),
+  ).rejects.toBeInstanceOf(CredentialsError);
+});
+
+test("只有入金和出金算出入金，翻页取完，重复的记录能区分", async () => {
+  const row = (name: string, balance: string, business_time = 1796688000) => ({
+    transaction_flow_name: name,
+    // 官方说明 direction 不可靠，所以这里固定写成流出。
+    direction: 1,
+    business_type: 1,
+    balance,
+    currency: "HKD",
+    business_time: String(business_time),
+    symbol: "",
+    description: "",
+  });
+  const others = [
+    "BuyContract-Stocks",
+    "Dividend",
+    "Fee",
+    "Credit Interest",
+    "Currency Conversion",
+    "Withholding Tax",
+    "Withdrawal Fee",
+    "Deposit Interest",
+    "Placement",
+  ];
+  const first = Array.from({ length: 50 }, (_, i) => row(others[i % others.length]!, "10"));
+  first[3] = row("Cash Deposit", "1700.00");
+  first[4] = row("Cash Deposit", "1700.00");
+  const base = `GET ${API}/v1/asset/cashflow`;
+  const { fetch, requests } = replay({
+    [`${base}?page=1`]: ok({ list: first }),
+    [`${base}?page=2`]: ok({
+      list: [
+        row("Cash Withdrawal", "-250.50", 1796601600),
+        row("Cancel Withdrawal", "250.50", 1796605200),
+        row("存入资金", "8", 1796601600),
+      ],
+    }),
+  });
+  const flows = await longbridge.fetchCashFlows!(createContext(credentials, fetch), {
+    from: new Date("2026-12-01T00:00:00.500Z"),
+    to: new Date("2026-12-24T04:00:00.500Z"),
+  });
+  expect(flows.map((flow) => [flow.externalId, flow.amount.toString()])).toEqual([
+    ["1796688000/HKD/1700/0", "1700"],
+    ["1796688000/HKD/1700/1", "1700"],
+    ["1796601600/HKD/-250.5/0", "-250.5"],
+    ["1796605200/HKD/250.5/0", "250.5"],
+    ["1796601600/HKD/8/0", "8"],
+  ]);
+  expect(flows[0]).toMatchObject({
+    occurredAt: new Date("2026-12-08T00:00:00Z"),
+    instrument: { kind: "cash", symbol: "HKD", name: "港元现金", currency: "HKD" },
+  });
+  expect(requests).toHaveLength(2);
+  expect(Object.fromEntries(requests[0]!.url.searchParams)).toMatchObject({
+    start_time: "1796083201",
+    end_time: "1798084800",
+  });
+  expect(new Headers(requests[0]!.init.headers).get("accept-language")).toBe("en");
+});
+
+const TOKEN = `POST ${API}/oauth2/token`;
+const token = {
+  access_token: "access-token-2",
+  refresh_token: "refresh-token-2",
+  expires_in: 2592000,
+  token_type: "Bearer",
+};
+
+test("授权地址只申请读取权限，换取令牌时带上 PKCE verifier", async () => {
+  const { fetch, requests } = replay({
+    [`POST ${API}/oauth2/register`]: { status: 201, body: { client_id: "client-9" } },
+    [TOKEN]: token,
+  });
+  const redirectUri = "https://portfolio.example.com/oauth/callback";
+  const { url, pending } = await auth.authorize({ redirectUri, state: "state-1", fetch });
+  const params = Object.fromEntries(new URL(url).searchParams);
+  expect(params).toMatchObject({
+    client_id: "client-9",
+    redirect_uri: redirectUri,
+    scope: "6",
+    state: "state-1",
+    code_challenge_method: "S256",
+  });
+  expect(url).not.toContain(pending.verifier);
+  expect(JSON.parse(requests[0]!.init.body as string).redirect_uris).toEqual([redirectUri]);
+
+  const issued = await auth.exchange({ code: "code-1", redirectUri, pending, fetch });
+  const form = Object.fromEntries(requests[1]!.init.body as URLSearchParams);
+  expect(form).toMatchObject({ code: "code-1", client_id: "client-9", redirect_uri: redirectUri });
+  expect(createHash("sha256").update(form.code_verifier!).digest("base64url")).toBe(
+    params.code_challenge,
+  );
+  expect(issued).toMatchObject({ clientId: "client-9", refreshToken: "refresh-token-2" });
+  const days = (Date.parse(issued.expiresAt) - Date.now()) / 86_400_000;
+  expect(Math.round(days)).toBe(30);
+});
+
+test("到期前几天就刷新，没有给新的 refresh token 时沿用原来的", async () => {
+  const at = (text: string) => auth.needsRefresh(credentials, new Date(text));
+  expect(at("2027-01-16T00:00:00Z")).toBe(false);
+  expect(at("2027-01-18T00:00:00Z")).toBe(true);
+  const { refresh_token: _, ...withoutRefresh } = token;
+  for (const [reply, expected] of [
+    [token, "refresh-token-2"],
+    [withoutRefresh, "refresh-token-1"],
+  ] as const) {
+    const refreshed = await auth.refresh(credentials, { fetch: replay({ [TOKEN]: reply }).fetch });
+    expect(refreshed).toMatchObject({ clientId: "client-1", refreshToken: expected });
+  }
+});
+
+test("刷新失败时，只有授权真的失效才要求重新连接", async () => {
+  const refresh = (reply?: unknown) =>
+    auth
+      .refresh(credentials, { fetch: replay(reply ? { [TOKEN]: reply } : {}).fetch })
+      .catch((error: unknown) => error);
+  // 用假的 refresh token 请求真实接口得到的响应。
+  const invalid = { error: "invalid_grant", error_description: "invalid refresh token" };
+  expect(await refresh({ status: 400, body: invalid })).toBeInstanceOf(CredentialsError);
+  expect(await refresh()).toBeInstanceOf(TemporaryError);
+  expect(await refresh({ status: 503, body: "" })).toBeInstanceOf(TemporaryError);
+  expect(await refresh({ status: 200, body: "<html>" })).toBeInstanceOf(TemporaryError);
+  expect(await refresh({ status: 400, body: { error: "server_error" } })).toBeInstanceOf(
+    TemporaryError,
+  );
+  expect(await refresh({ status: 429, body: "" })).toBeInstanceOf(RateLimitedError);
+});

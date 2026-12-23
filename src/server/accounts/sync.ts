@@ -20,7 +20,7 @@ const CASH_FLOW_OVERLAP = 7 * 24 * 3_600_000;
 
 type NewAccount = Pick<typeof accounts.$inferInsert, "name" | "schedule">;
 
-/** 解析用户填写的凭证。 */
+/** 解析用户填写的，或者 OAuth 换来的凭证。 */
 function parseInput<C>(provider: PositionProvider<C>, input: unknown): C {
   return provider.auth.type === "none" ? (undefined as C) : provider.auth.schema.parse(input);
 }
@@ -112,7 +112,7 @@ export async function reconnectAccount(deps: SyncDeps, accountId: number, input:
   });
 }
 
-async function findAccount({ db }: SyncDeps, accountId: number) {
+export async function findAccount({ db }: SyncDeps, accountId: number) {
   const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId));
   if (!account) throw new Error(`没有这个账户：${accountId}`);
   return account;

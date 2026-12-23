@@ -1,19 +1,18 @@
 import { definePlugin } from "nitro";
-import { closeDb, getDb } from "./db/client";
+import { getSyncDeps } from "./accounts/deps";
+import { closeDb } from "./db/client";
 import { migrateDatabase } from "./db/migrate";
 import { parseEnv } from "./env";
 import { JobEngine, setJobs } from "./jobs/engine";
-import { getProvider } from "./providers/registry";
 
 /** 随服务启动。Nitro 会等它完成后才开始处理请求。 */
 export default definePlugin(async (app) => {
   let engine: JobEngine;
   try {
-    const env = parseEnv(process.env);
-    const db = getDb();
-    await migrateDatabase(db);
-    const deps = { db, key: env.CREDENTIALS_KEY, fetch, findProvider: getProvider };
-    engine = new JobEngine(env.DATABASE_URL, deps);
+    const { DATABASE_URL } = parseEnv(process.env);
+    const deps = getSyncDeps();
+    await migrateDatabase(deps.db);
+    engine = new JobEngine(DATABASE_URL, deps);
     await engine.start();
     setJobs(engine);
   } catch (error) {

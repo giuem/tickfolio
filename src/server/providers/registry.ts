@@ -1,8 +1,9 @@
+import { longbridge } from "./longbridge";
 import { okx } from "./okx";
 import type { PositionProvider } from "./types";
 
 /** 接入新平台只需要写一个文件，再加到这里。 */
-const providers = [okx] as readonly PositionProvider[];
+const providers = [longbridge, okx] as readonly PositionProvider[];
 
 export function listProviders() {
   return providers;

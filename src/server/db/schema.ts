@@ -66,6 +66,27 @@ export const accounts = pgTable("accounts", {
   createdAt: moment().notNull().defaultNow(),
 });
 
+/** 已经跳转到平台、还没有返回的授权。 */
+export const oauthRequests = pgTable(
+  "oauth_requests",
+  {
+    /** state 的 SHA-256。 */
+    stateHash: text().primaryKey(),
+    providerId: text().notNull(),
+    /** 要重新授权的账户。为空表示新建，这时 name 和 schedule 是新账户的设置。 */
+    accountId: ref().references(() => accounts.id, { onDelete: "cascade" }),
+    name: text(),
+    schedule: syncSchedule().notNull().default("default"),
+    redirectUri: text().notNull(),
+    /** AES-256-GCM 密文，包含换取令牌要用的 PKCE verifier。 */
+    pending: text().notNull(),
+    expiresAt: moment().notNull(),
+  },
+  (t) => [
+    check("oauth_requests_has_target", sql`(${t.accountId} is null) = (${t.name} is not null)`),
+  ],
+);
+
 export const instruments = pgTable(
   "instruments",
   {
