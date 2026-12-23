@@ -1,8 +1,8 @@
 import { eq, sql } from "drizzle-orm";
-import { addDays, toDay } from "../calendar";
+import { toDay } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts } from "../db/schema";
-import { lockAccount } from "../portfolio/recompute";
+import { lockAccount, markStale } from "../portfolio/stale";
 import { toProviderError, type ProviderError } from "../providers/errors";
 import type { PositionProvider } from "../providers/types";
 import { decryptCredentials, encryptCredentials } from "./credentials";
@@ -75,9 +75,9 @@ async function save(
       warnings,
       reportedTotal: reportedTotal?.amount.toString() ?? null,
       reportedCurrency: reportedTotal?.currency ?? null,
-      computedThrough: sql`least(${accounts.computedThrough}, ${addDays(changedFrom, -1)})`,
     })
     .where(eq(accounts.id, accountId));
+  await markStale(tx, changedFrom, eq(accounts.id, accountId));
 }
 
 function flowsSince(account: typeof accounts.$inferSelect) {

@@ -2,15 +2,7 @@ import { and, desc, eq, gte, inArray, isNotNull, lt, lte, ne, sql } from "drizzl
 import type { Transaction } from "../accounts/snapshots";
 import { addDays, eachDay, startOfDay, toDay } from "../calendar";
 import type { Database } from "../db/client";
-import {
-  accounts,
-  cashFlows,
-  dailyValues,
-  instruments,
-  positions,
-  prices,
-  snapshots,
-} from "../db/schema";
+import { accounts, cashFlows, dailyValues, instruments, positions, snapshots } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { PositionProvider } from "../providers/types";
 import {
@@ -22,6 +14,7 @@ import {
   type DerivedFlow,
 } from "./calculate";
 import { MarketData, type Holding } from "./market-data";
+import { lockAccount } from "./stale";
 
 export interface RecomputeDeps {
   /** 传入事务时，重算和这个事务里的其他修改一起生效。 */
@@ -37,11 +30,6 @@ export interface DayRange {
 
 /** 每条 daily_values 有 7 个参数，Postgres 一条语句最多 65535 个。 */
 const BATCH = 5_000;
-
-/** 同一账户的修改和重算排队执行，后开始的能读到先完成的结果。 */
-export async function lockAccount(tx: Transaction, accountId: number) {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('recompute'), ${accountId}::int)`);
-}
 
 /** 重算一个账户在一段日期内的每日数据，其他日期不动。 */
 export async function recomputeAccount(deps: RecomputeDeps, accountId: number, range: DayRange) {
@@ -261,71 +249,8 @@ async function saveDerivedFlows(
     });
 }
 
-/** 价格变化后，重算持有过或转入转出过这个资产的账户。 */
-export async function recomputeForPrices(deps: RecomputeDeps, changes: Map<number, DayRange>) {
-  const { db } = deps;
-  const byAccount = new Map<number, DayRange>();
-  for (const [instrumentId, { from, to }] of changes) {
-    // 在这之前没有价格时，更早的日子用的也是这条价格。
-    const [earlier] = await db
-      .select({ date: prices.date })
-      .from(prices)
-      .where(
-        and(
-          eq(prices.instrumentId, instrumentId),
-          eq(prices.isLatest, false),
-          sql`${prices.date} < ${from}`,
-        ),
-      )
-      .limit(1);
-    // 变化一直影响到下一条收盘价那天，因为那天的收益要减去前一天的金额。
-    const [next] = to
-      ? await db
-          .select({ date: prices.date })
-          .from(prices)
-          .where(
-            and(
-              eq(prices.instrumentId, instrumentId),
-              eq(prices.isLatest, false),
-              sql`${prices.date} > ${to}`,
-            ),
-          )
-          .orderBy(prices.date)
-          .limit(1)
-      : [];
-    const holders = await db
-      .selectDistinct({ accountId: snapshots.accountId })
-      .from(positions)
-      .innerJoin(snapshots, eq(snapshots.id, positions.snapshotId))
-      .where(eq(positions.instrumentId, instrumentId))
-      .union(
-        db
-          .select({ accountId: cashFlows.accountId })
-          .from(cashFlows)
-          .where(eq(cashFlows.instrumentId, instrumentId)),
-      );
-    const range = { from: earlier ? from : "0001-01-01", to: next?.date };
-    for (const { accountId } of holders) {
-      byAccount.set(accountId, mergeRanges(byAccount.get(accountId), range));
-    }
-  }
-  for (const [accountId, range] of byAccount) await recomputeAccount(deps, accountId, range);
-}
-
-function mergeRanges(a: DayRange | undefined, b: DayRange): DayRange {
-  if (!a) return b;
-  const to = a.to && b.to ? (a.to > b.to ? a.to : b.to) : undefined;
-  return { from: a.from < b.from ? a.from : b.from, to };
-}
-
-/** 汇率变化影响所有账户。 */
-export async function recomputeAll(deps: RecomputeDeps, range: DayRange) {
-  const rows = await deps.db.select({ id: accounts.id }).from(accounts).orderBy(accounts.id);
-  for (const { id } of rows) await recomputeAccount(deps, id, range);
-}
-
 /**
- * 补算还没有算到今天的账户，包括有新快照的，以及过了零点的。
+ * 补算还没有算到今天的账户，包括有新快照的、价格或汇率有变化的，以及过了零点的。
  * 最后算过的那天用的可能是盘中价，所以从那天开始。
  */
 export async function recomputeStale(deps: RecomputeDeps) {

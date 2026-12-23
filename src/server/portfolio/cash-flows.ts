@@ -6,7 +6,8 @@ import { accounts, cashFlows, type cashFlowCategory } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "./calculate";
 import { MarketData } from "./market-data";
-import { lockAccount, recomputeAccount, type RecomputeDeps } from "./recompute";
+import { recomputeAccount, type RecomputeDeps } from "./recompute";
+import { lockAccount } from "./stale";
 
 /** 所有出入金，新的在前，按当天的价格和汇率换算。合计包含全部记录，不只是返回的这些。 */
 export async function getCashFlows(

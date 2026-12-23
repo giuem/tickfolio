@@ -5,13 +5,9 @@ import { accounts, instruments, positions, prices, snapshots, splits } from "../
 import { Decimal } from "../decimal";
 import type { Amounts } from "../portfolio/calculate";
 import { MarketData } from "../portfolio/market-data";
-import {
-  lockAccount,
-  recomputeAccount,
-  recomputeForPrices,
-  type RecomputeDeps,
-} from "../portfolio/recompute";
+import { recomputeAccount, recomputeStale, type RecomputeDeps } from "../portfolio/recompute";
 import { adjustForSplits, type Split } from "../portfolio/splits";
+import { lockAccount, lockAllAccounts, markPriceChange } from "../portfolio/stale";
 import { LEAD_DAYS } from "../prices/refresh";
 import { manual } from "../providers/manual";
 import type { InstrumentRef } from "../providers/types";
@@ -75,7 +71,8 @@ export async function saveManualEntry(
   const takenAt = isToday ? now : new Date(startOfDay(addDays(day, 1)).getTime() - 1);
 
   const instrumentId = await deps.db.transaction(async (tx) => {
-    await lockAccount(tx, accountId);
+    // 别的账户也可能持有同一个自定义资产。
+    await (price ? lockAllAccounts(tx) : lockAccount(tx, accountId));
     const id = (await ensureInstruments(tx, [instrument]))(instrument);
     const heads = await loadHeads(tx, accountId);
     const splitsOf = await loadSplits(tx, heads);
@@ -124,10 +121,10 @@ export async function saveManualEntry(
       from: day,
       to: changedLater && toDay(changedLater.takenAt),
     });
+    if (price) await markPriceChange(tx, id, day);
     return id;
   });
-  // 别的账户也可能持有同一个自定义资产。
-  if (price) await recomputeForPrices(deps, new Map([[instrumentId, { from: day, to: day }]]));
+  if (price) await recomputeStale(deps);
   return instrumentId;
 }
 

@@ -1,15 +1,21 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { expect, test, vi } from "vite-plus/test";
 import { writeSnapshot } from "../accounts/snapshots";
+import { addDays } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts, fxRates, instruments, prices, splits } from "../db/schema";
+import { accounts, dailyValues, fxRates, instruments, prices, splits } from "../db/schema";
 import { createTestDb } from "../db/testing";
 import { Decimal } from "../decimal";
+import { recomputeStale } from "../portfolio/recompute";
+import { manual } from "../providers/manual";
 import { replay, type Replies } from "../providers/testing";
 import type { ProviderPosition } from "../providers/types";
 import { refreshDuePrices, refreshFxRates } from "./refresh";
 
 const NOW = new Date("2026-12-24T00:30:00Z");
+const TODAY = "2026-12-24";
+/** 没有更早的价格时，从头开始重算。 */
+const BEGINNING = "1970-01-01";
 const YAHOO = "GET query1.finance.yahoo.com/v8/finance/chart/600519.SS";
 const EASTMONEY = "GET push2his.eastmoney.com/api/qt/stock/kline/get";
 
@@ -51,7 +57,13 @@ async function setup(position: Partial<{ price: Decimal }> = {}, instrument = ma
   await hold(new Date("2026-12-22T04:00:00Z"), [
     { instrument, quantity: new Decimal(10), ...position },
   ]);
-  const refresh = (replies: Replies) => refreshDuePrices({ db, fetch: replay(replies).fetch });
+  /** 返回账户因此要从哪天开始重算，没有变化时是 undefined。 */
+  const refresh = async (replies: Replies) => {
+    await db.update(accounts).set({ computedThrough: TODAY });
+    await refreshDuePrices({ db, fetch: replay(replies).fetch });
+    const [{ computedThrough } = { computedThrough: null }] = await db.select().from(accounts);
+    return computedThrough === TODAY ? undefined : addDays(computedThrough!, 1);
+  };
   const makeDue = () => db.update(instruments).set({ nextPriceAt: null });
   return { db, hold, refresh, makeDue };
 }
@@ -74,13 +86,11 @@ test("主源失败时自动用备用源，恢复后换回主源", async () => {
     "2026-12-23": "1535.84 eastmoney",
   });
   await makeDue();
-  const changes = await refresh({ [YAHOO]: yahooReply([1500.93, 1530, 1535.9]) });
+  expect(await refresh({ [YAHOO]: yahooReply([1530, 1535.9]) })).toBe("2026-12-23");
   expect(await readCloses(db)).toEqual({
-    "2026-12-21": "1500.93 yahoo",
     "2026-12-22": "1530 eastmoney",
     "2026-12-23": "1535.9 yahoo",
   });
-  expect([...changes.values()]).toEqual(["2026-12-21"]);
 });
 
 test("所有源都失败时沿用旧价格，过几分钟再试", async () => {
@@ -88,7 +98,7 @@ test("所有源都失败时沿用旧价格，过几分钟再试", async () => {
   await refresh({ [YAHOO]: yahooReply([1530]) });
   const before = await readLatest(db);
   await makeDue();
-  expect(await refresh({})).toEqual(new Map());
+  expect(await refresh({})).toBeUndefined();
   expect(await readLatest(db)).toEqual(before);
   const [instrument] = await db.select().from(instruments);
   expect(instrument!.nextPriceAt).toEqual(new Date(NOW.getTime() + 5 * 60_000));
@@ -97,11 +107,11 @@ test("所有源都失败时沿用旧价格，过几分钟再试", async () => {
 test("没到时间不重复取，也不取已经不持有的资产", async () => {
   const { hold, refresh, makeDue } = await setup();
   const replies = { [YAHOO]: yahooReply([1530]) };
-  expect((await refresh(replies)).size).toBe(1);
-  expect((await refresh(replies)).size).toBe(0);
+  expect(await refresh(replies)).toBe(BEGINNING);
+  expect(await refresh(replies)).toBeUndefined();
   await makeDue();
   await hold(new Date("2026-12-23T04:00:00Z"), []);
-  expect((await refresh({ [YAHOO]: yahooReply([1600]) })).size).toBe(0);
+  expect(await refresh({ [YAHOO]: yahooReply([1600]) })).toBeUndefined();
 });
 
 test("补录更早的持仓后，补取更早的价格", async () => {
@@ -123,9 +133,9 @@ test("补录更早的持仓后，补取更早的价格", async () => {
 test("补录一个后来已经清仓的资产，历史价格也会取到，失败后接着重试", async () => {
   const { db, hold, refresh, makeDue } = await setup();
   await hold(new Date("2026-12-23T04:00:00Z"), []);
-  expect((await refresh({})).size).toBe(0);
+  expect(await refresh({})).toBeUndefined();
   await makeDue();
-  expect((await refresh({ [YAHOO]: yahooReply([1530]) })).size).toBe(1);
+  expect(await refresh({ [YAHOO]: yahooReply([1530]) })).toBe(BEGINNING);
   expect(Object.keys(await readCloses(db))).toEqual(["2026-12-23"]);
 });
 
@@ -144,12 +154,11 @@ test("手动填的价格不被覆盖", async () => {
   expect(await readCloses(db)).toEqual({ "2026-12-22": "1 manual", "2026-12-23": "1535.84 yahoo" });
 });
 
-test("价格没有变化时不报告变化，新的拆股会报告", async () => {
+test("价格没有变化时不用重算，有新的拆股时要重算", async () => {
   const { db, refresh, makeDue } = await setup();
   await refresh({ [YAHOO]: yahooReply([1530, 1535.84]) });
   await makeDue();
-  const again = await refresh({ [YAHOO]: yahooReply([1530, 1535.84]) });
-  expect(again.size).toBe(0);
+  expect(await refresh({ [YAHOO]: yahooReply([1530, 1535.84]) })).toBeUndefined();
   await makeDue();
   const split = { "1797989400": { date: 1797989400, numerator: 2, denominator: 1 } };
   await refresh({ [YAHOO]: yahooReply([765, 767.92], split) });
@@ -157,12 +166,58 @@ test("价格没有变化时不报告变化，新的拆股会报告", async () =>
   expect((await readCloses(db))["2026-12-22"]).toBe("1530 yahoo");
 });
 
+test("重算已经读完旧价格时价格有变化，这次变化不会漏算", async () => {
+  const { db, refresh, makeDue } = await setup();
+  await refresh({ [YAHOO]: yahooReply([1530, 1535.84]) });
+  await db.insert(fxRates).values(
+    ["CNY", "HKD"].map((currency) => ({
+      date: "2026-12-01",
+      currency,
+      perUsd: "1",
+      source: "test",
+    })),
+  );
+  await makeDue();
+  const lockWaits = async (count: number) =>
+    vi.waitFor(async () => {
+      const { rows } = await db.execute(
+        sql`select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+      );
+      expect(rows).toHaveLength(count);
+    }, 3_000);
+  const deps = { db, findProvider: () => manual };
+  const work: Promise<unknown>[] = [];
+  await db.transaction(async (tx) => {
+    // 占住同一行，让重算停在读完价格之后、写入结果的时候。
+    const [instrument] = await tx.select().from(instruments);
+    const [account] = await tx.select().from(accounts);
+    await tx.insert(dailyValues).values({
+      accountId: account!.id,
+      instrumentId: instrument!.id,
+      date: "2026-12-23",
+      currency: "USD",
+      value: "0",
+      netFlow: "0",
+      gain: "0",
+    });
+    work.push(recomputeStale(deps));
+    await lockWaits(1);
+    work.push(refreshDuePrices({ db, fetch: replay({ [YAHOO]: yahooReply([1530, 1600]) }).fetch }));
+    await lockWaits(2);
+    await tx.delete(dailyValues);
+  });
+  await Promise.all(work);
+  await recomputeStale(deps);
+  const rows = await db.select().from(dailyValues).where(eq(dailyValues.date, "2026-12-23"));
+  expect(rows.map((row) => row.value)).toEqual(["16000", "16000", "16000"]);
+});
+
 test("平台报价用于没有行情源的资产，不覆盖行情源", async () => {
   const option = { ...maotai, kind: "option", market: "US", symbol: "AAPL 270115C300" } as const;
   const unlisted = await setup({ price: new Decimal("12.5") }, option as never);
   expect(await readLatest(unlisted.db)).toMatchObject({ price: "12.5", source: "platform" });
   expect(await readCloses(unlisted.db)).toEqual({ "2026-12-22": "12.5 platform" });
-  expect((await unlisted.refresh({})).size).toBe(0);
+  expect(await unlisted.refresh({})).toBeUndefined();
 
   const listed = await setup();
   await listed.refresh({ [YAHOO]: yahooReply([1530, 1535.84]) });
@@ -175,6 +230,11 @@ test("平台报价用于没有行情源的资产，不覆盖行情源", async ()
 
 test("汇率的两组来源互不影响，USDT 按市场价换算", async () => {
   const { db } = await setup();
+  const staleFrom = async () => {
+    const [account] = await db.select().from(accounts);
+    return addDays(account!.computedThrough!, 1);
+  };
+  await db.update(accounts).set({ computedThrough: TODAY });
   const kraken = {
     error: [],
     result: { USDTZUSD: [[1797984000, "1", "1", "1", "0.99874", "1", "1", 1]], last: 1797984000 },
@@ -183,7 +243,8 @@ test("汇率的两组来源互不影响，USDT 按市场价换算", async () => 
     db,
     fetch: replay({ "GET api.kraken.com/0/public/OHLC": kraken }).fetch,
   });
-  expect(partial).toEqual({ changedFrom: "2026-12-23", complete: false });
+  expect(partial).toBe(false);
+  expect(await staleFrom()).toBe("2026-12-23");
   expect(await db.select().from(fxRates)).toMatchObject([
     { date: "2026-12-23", currency: "USDT", perUsd: "1.001261589603" },
   ]);
@@ -200,7 +261,8 @@ test("汇率的两组来源互不影响，USDT 按市场价换算", async () => 
       },
     }).fetch,
   });
-  expect(complete).toEqual({ changedFrom: "2026-12-22", complete: true });
+  expect(complete).toBe(true);
+  expect(await staleFrom()).toBe("2026-12-22");
   const rows = await db.select().from(fxRates);
   expect(rows.map((row) => `${row.date} ${row.currency} ${row.perUsd}`).toSorted()).toEqual([
     "2026-12-22 CNY 6.7065",

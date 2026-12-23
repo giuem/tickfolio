@@ -3,7 +3,7 @@ import { PgBoss } from "pg-boss";
 import { syncAccount, type SyncDeps } from "../accounts/sync";
 import { accounts, fxRates } from "../db/schema";
 import { reconcile } from "../portfolio/reconcile";
-import { recomputeAll, recomputeForPrices, recomputeStale } from "../portfolio/recompute";
+import { recomputeStale } from "../portfolio/recompute";
 import { refreshDuePrices, refreshFxRates } from "../prices/refresh";
 
 const SYNC = "sync-account";
@@ -68,15 +68,10 @@ export class JobEngine {
     const { db, fetch } = this.#deps;
     const deps = { db, fetch, signal: this.#stopping.signal };
     if (Date.now() >= this.#nextFxAt) {
-      const { changedFrom, complete } = await refreshFxRates(deps);
+      const complete = await refreshFxRates(deps);
       this.#nextFxAt = Date.now() + (complete ? FX_INTERVAL : FX_RETRY);
-      if (changedFrom) await recomputeAll(this.#deps, { from: changedFrom });
     }
-    const changes = await refreshDuePrices(deps);
-    await recomputeForPrices(
-      this.#deps,
-      new Map([...changes].map(([instrumentId, from]) => [instrumentId, { from }])),
-    );
+    await refreshDuePrices(deps);
     await recomputeStale(this.#deps);
   }
 

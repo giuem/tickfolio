@@ -10,6 +10,7 @@ import {
   snapshots,
   splits,
 } from "../db/schema";
+import { lockAllAccounts, markPriceChange, markStale } from "../portfolio/stale";
 import { TemporaryError } from "../providers/errors";
 import { fxSourceGroups } from "./fx";
 import { isMarket, nextCryptoCheck, nextFundCheck, nextStockCheck } from "./sessions";
@@ -59,13 +60,13 @@ async function firstDayNeeded(db: Database, instrumentId: number, now: Date) {
   return addDays(toDay(moments.reduce((a, b) => (a < b ? a : b))), -LEAD_DAYS);
 }
 
+/** 保存价格，并标记受影响的账户。 */
 async function saveHistory(
   db: Database,
   instrumentId: number,
   source: string,
   history: PriceHistory,
 ) {
-  const changed: string[] = [];
   const toRow = (point: PriceHistory["closes"][number], isLatest: boolean) => ({
     instrumentId,
     date: point.day,
@@ -82,6 +83,8 @@ async function saveHistory(
     asOf: sql`excluded.as_of`,
   };
   await db.transaction(async (tx) => {
+    const changed: string[] = [];
+    await lockAllAccounts(tx);
     if (history.closes.length > 0) {
       const rows = await tx
         .insert(prices)
@@ -124,12 +127,13 @@ async function saveHistory(
         .returning();
       changed.push(...rows.map((row) => toDay(row.effectiveAt)));
     }
+    const [changedFrom] = changed.toSorted();
+    if (changedFrom) await markPriceChange(tx, instrumentId, changedFrom);
   });
-  return changed.toSorted()[0];
 }
 
-/** 更新一个资产的价格，返回从哪天开始有变化。所有源都失败时沿用旧价格，稍后再试。 */
-export async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
+/** 更新一个资产的价格。所有源都失败时沿用旧价格，稍后再试。 */
+async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   const now = new Date();
   const { db } = deps;
   const needed = await firstDayNeeded(db, instrument.id, now);
@@ -142,7 +146,7 @@ export async function refreshInstrument(deps: PriceDeps, instrument: InstrumentR
       if (!history.latest) throw new TemporaryError(`${candidate.id} 没有返回价格。`);
       return history;
     });
-    const changedFrom = await saveHistory(db, instrument.id, source, result);
+    await saveHistory(db, instrument.id, source, result);
     await db
       .update(instruments)
       .set({
@@ -150,18 +154,16 @@ export async function refreshInstrument(deps: PriceDeps, instrument: InstrumentR
         pricesSince: covered ? instrument.pricesSince : from,
       })
       .where(eq(instruments.id, instrument.id));
-    return changedFrom;
   } catch (error) {
     console.error(`${instrument.symbol} 的价格更新失败，沿用旧价格`, error);
     await db
       .update(instruments)
       .set({ nextPriceAt: new Date(now.getTime() + RETRY_AFTER) })
       .where(eq(instruments.id, instrument.id));
-    return undefined;
   }
 }
 
-/** 更新到时间的资产。返回有变化的资产和各自最早变化的日期。 */
+/** 更新到时间的资产。 */
 export async function refreshDuePrices(deps: PriceDeps, only?: number[]) {
   const candidates = await deps.db
     .select()
@@ -176,26 +178,22 @@ export async function refreshDuePrices(deps: PriceDeps, only?: number[]) {
           ),
     );
   const queue = candidates.filter((instrument) => sourcesFor(instrument).length > 0);
-  const changes = new Map<number, string>();
   await Promise.all(
     Array.from({ length: CONCURRENCY }, async () => {
       for (let next = queue.shift(); next; next = queue.shift()) {
-        const changedFrom = await refreshInstrument(deps, next);
-        if (changedFrom) changes.set(next.id, changedFrom);
+        await refreshInstrument(deps, next);
       }
     }),
   );
-  return changes;
 }
 
-/** 更新汇率，返回从哪天开始有变化。某一组失败时沿用旧汇率，不影响另一组。 */
+/** 更新汇率，返回是否全部成功。某一组失败时沿用旧汇率，不影响另一组。 */
 export async function refreshFxRates(deps: PriceDeps) {
   const { db } = deps;
   const now = new Date();
   const ctx: SourceContext = { fetch: deps.fetch, signal: deps.signal, now };
   const [first] = await db.select({ takenAt: min(snapshots.takenAt) }).from(snapshots);
   const needed = addDays(toDay(first?.takenAt ?? now), -LEAD_DAYS);
-  const changed: string[] = [];
   let complete = true;
   for (const { probe, sources } of fxSourceGroups) {
     const [earliest] = await db
@@ -210,27 +208,31 @@ export async function refreshFxRates(deps: PriceDeps) {
         if (rates.length === 0) throw new TemporaryError(`${candidate.id} 没有返回汇率。`);
         return rates;
       });
-      const rows = await db
-        .insert(fxRates)
-        .values(
-          result.map(({ day, currency, perUsd }) => ({
-            date: day,
-            currency,
-            perUsd: perUsd.toString(),
-            source,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: [fxRates.date, fxRates.currency],
-          set: { perUsd: sql`excluded.per_usd`, source: sql`excluded.source` },
-          setWhere: sql`${fxRates.perUsd} is distinct from excluded.per_usd`,
-        })
-        .returning({ date: fxRates.date });
-      changed.push(...rows.map((row) => row.date));
+      await db.transaction(async (tx) => {
+        await lockAllAccounts(tx);
+        const rows = await tx
+          .insert(fxRates)
+          .values(
+            result.map(({ day, currency, perUsd }) => ({
+              date: day,
+              currency,
+              perUsd: perUsd.toString(),
+              source,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: [fxRates.date, fxRates.currency],
+            set: { perUsd: sql`excluded.per_usd`, source: sql`excluded.source` },
+            setWhere: sql`${fxRates.perUsd} is distinct from excluded.per_usd`,
+          })
+          .returning({ date: fxRates.date });
+        const [changedFrom] = rows.map((row) => row.date).toSorted();
+        if (changedFrom) await markStale(tx, changedFrom);
+      });
     } catch (error) {
       complete = false;
       console.error("汇率更新失败，沿用旧汇率", error);
     }
   }
-  return { changedFrom: changed.toSorted()[0], complete };
+  return complete;
 }

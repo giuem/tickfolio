@@ -17,13 +17,8 @@ import { createMemoryProvider } from "../providers/testing";
 import type { InstrumentRef, ProviderPosition } from "../providers/types";
 import { getPerformance } from "./performance";
 import { reconcile } from "./reconcile";
-import {
-  recomputeAccount,
-  recomputeForPrices,
-  recomputeStale,
-  type DayRange,
-  type RecomputeDeps,
-} from "./recompute";
+import { recomputeAccount, recomputeStale, type DayRange, type RecomputeDeps } from "./recompute";
+import { markPriceChange } from "./stale";
 
 const usd: InstrumentRef = { kind: "cash", symbol: "USD", name: "美元现金", currency: "USD" };
 const hkd: InstrumentRef = { kind: "cash", symbol: "HKD", name: "港元现金", currency: "HKD" };
@@ -377,13 +372,15 @@ test("当天用最新价，过去的日子用收盘价", async () => {
 });
 
 test("价格晚到时，之前的日子也用它估值，不算成盈利", async () => {
-  const { deps, createAccount, setPrices, idOf } = await setup("2026-12-10");
+  const { db, deps, createAccount, setPrices, idOf } = await setup("2026-12-10");
   const account = await createAccount();
   await account.hold(noon("2026-12-08"), [[apple, "1"]]);
   await account.recompute();
   expect(await account.days()).toEqual({});
   await setPrices(apple, { "2026-12-10": "100" });
-  await recomputeForPrices(deps, new Map([[await idOf(apple), { from: "2026-12-10" }]]));
+  const id = await idOf(apple);
+  await db.transaction((tx) => markPriceChange(tx, id, "2026-12-10"));
+  await recomputeStale(deps);
   expect(await account.days()).toEqual({
     "2026-12-08": "100 100 0",
     "2026-12-09": "100 0 0",
@@ -422,12 +419,13 @@ test("修改历史数据后，只重算受影响的日期", async () => {
     "2026-12-06",
   ]);
 
-  // 更正 8 日的收盘价，影响 8 日和 9 日的收益。
+  // 更正 9 日的收盘价，8 日以前的不动。
   before = await readIds();
-  await setPrices(apple, { "2026-12-08": "200" });
-  const range = { from: "2026-12-08", to: "2026-12-08" };
-  await recomputeForPrices(deps, new Map([[await idOf(apple), range]]));
-  expect(await changedDays(before)).toEqual(["2026-12-08", "2026-12-09"]);
+  await setPrices(apple, { "2026-12-09": "200" });
+  const id = await idOf(apple);
+  await db.transaction((tx) => markPriceChange(tx, id, "2026-12-09"));
+  await recomputeStale(deps);
+  expect(await changedDays(before)).toEqual(["2026-12-08", "2026-12-09", "2026-12-10"]);
 
   // 分段重算的结果和整体重算一致。
   const partial = await account.days();
