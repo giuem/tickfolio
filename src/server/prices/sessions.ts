@@ -50,7 +50,11 @@ export function nextFundCheck(now: Date) {
   return new Date(Math.min(now.getTime() + 6 * HOUR, evening.getTime()));
 }
 
-export const nextCryptoCheck = (now: Date) => new Date(now.getTime() + INTRADAY);
+/** 零点后马上取一次，用来结算前一天。 */
+export function nextCryptoCheck(now: Date) {
+  const midnight = startOfDay(addDays(toDay(now), 1));
+  return new Date(Math.min(now.getTime() + INTRADAY, midnight.getTime()));
+}
 
 /** 把按交易日排列的日线分成已收盘的和进行中的。 */
 export function fromSessionBars(

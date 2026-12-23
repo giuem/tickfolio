@@ -140,8 +140,7 @@ test("价格没有变化时不报告变化，新的拆股会报告", async () =>
   await refresh({ [YAHOO]: yahooReply([1530, 1535.84]) });
   await makeDue();
   const again = await refresh({ [YAHOO]: yahooReply([1530, 1535.84]) });
-  // 最新价每次都会更新时间，所以只影响最后一天。
-  expect([...again.values()]).toEqual(["2026-12-23"]);
+  expect(again.size).toBe(0);
   await makeDue();
   const split = { "1797989400": { date: 1797989400, numerator: 2, denominator: 1 } };
   await refresh({ [YAHOO]: yahooReply([765, 767.92], split) });

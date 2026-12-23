@@ -2,6 +2,14 @@ import { and, eq, lte } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { syncAccount, type SyncDeps } from "../accounts/sync";
 import { accounts } from "../db/schema";
+import { reconcile } from "../portfolio/reconcile";
+import {
+  rangeOfSnapshot,
+  recomputeAccount,
+  recomputeAll,
+  recomputeForPrices,
+  recomputeStale,
+} from "../portfolio/recompute";
 import { refreshDuePrices, refreshFxRates } from "../prices/refresh";
 
 const SYNC = "sync-account";
@@ -66,10 +74,26 @@ export class JobEngine {
     const { db, fetch } = this.#deps;
     const deps = { db, fetch, signal: this.#stopping.signal };
     if (Date.now() >= this.#nextFxAt) {
-      const { complete } = await refreshFxRates(deps);
+      const { changedFrom, complete } = await refreshFxRates(deps);
       this.#nextFxAt = Date.now() + (complete ? FX_INTERVAL : FX_RETRY);
+      if (changedFrom) await recomputeAll(this.#deps, { from: changedFrom });
     }
-    await refreshDuePrices(deps);
+    const changes = await refreshDuePrices(deps);
+    await recomputeForPrices(
+      this.#deps,
+      new Map([...changes].map(([instrumentId, from]) => [instrumentId, { from }])),
+    );
+    await recomputeStale(this.#deps);
+  }
+
+  /** 持仓变化后调用：取到新资产的价格，重算受影响的日期，再和平台总额核对。 */
+  async settleAccount(accountId: number, changedAt: Date) {
+    // 正在进行的一轮可能在新资产入库之前就开始了，所以等它结束后再跑一轮。
+    await this.#refreshing;
+    await this.refreshPrices();
+    const { db } = this.#deps;
+    await recomputeAccount(this.#deps, accountId, await rangeOfSnapshot(db, accountId, changedAt));
+    await reconcile(db, accountId);
   }
 
   /** 等正在跑的任务完成。超时的任务会中断，下次启动后重新执行。 */
@@ -83,9 +107,10 @@ export class JobEngine {
   async #sync(accountId: number, signal: AbortSignal) {
     const account = await this.#findAccount(accountId);
     if (account?.status !== "active" || isBlocked(account)) return;
-    await syncAccount({ ...this.#deps, signal }, accountId);
+    const startedAt = new Date();
+    const error = await syncAccount({ ...this.#deps, signal }, accountId);
     signal.throwIfAborted();
-    void this.refreshPrices();
+    if (!error) await this.settleAccount(accountId, startedAt);
   }
 
   async #findAccount(accountId: number) {

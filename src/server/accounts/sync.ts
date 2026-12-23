@@ -35,18 +35,18 @@ async function collect<C>(
   const now = new Date();
   const signal = deps.signal ?? new AbortController().signal;
   const ctx = { credentials, fetch: deps.fetch, signal, now };
-  const { positions, warnings = [] } = await provider.fetchPositions(ctx);
+  const { positions, warnings = [], reportedTotal } = await provider.fetchPositions(ctx);
   // 第一次快照整体算入金，之前的出入金不再重复计算。
   const flows = flowsSince
     ? await provider.fetchCashFlows?.(ctx, { from: flowsSince, to: now })
     : undefined;
-  return { now, positions, warnings, flows: flows ?? [] };
+  return { now, positions, warnings, reportedTotal, flows: flows ?? [] };
 }
 
 async function save(
   tx: Transaction,
   accountId: number,
-  { now, positions, warnings, flows }: Awaited<ReturnType<typeof collect>>,
+  { now, positions, warnings, reportedTotal, flows }: Awaited<ReturnType<typeof collect>>,
   provider: PositionProvider,
 ) {
   await writeSnapshot(tx, { accountId, takenAt: now, source: "sync", positions });
@@ -61,6 +61,8 @@ async function save(
       lastError: null,
       lastErrorAt: null,
       warnings,
+      reportedTotal: reportedTotal?.amount.toString() ?? null,
+      reportedCurrency: reportedTotal?.currency ?? null,
     })
     .where(eq(accounts.id, accountId));
 }

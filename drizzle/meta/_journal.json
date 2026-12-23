@@ -29,6 +29,20 @@
       "when": 1798044766651,
       "tag": "0003_prices",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798045237525,
+      "tag": "0004_returns",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798045479316,
+      "tag": "0005_computed_through",
+      "breakpoints": true
     }
   ]
 }

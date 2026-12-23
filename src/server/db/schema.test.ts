@@ -60,6 +60,7 @@ test("同一账户的平台流水号只能出现一次，不同账户互不影�
     instrumentId: usd.id,
     source: "platform" as const,
     externalId: "deposit-1",
+    occurredAt: new Date(),
   };
   await db.insert(cashFlows).values({ ...flow, accountId: first.id });
   await db.insert(cashFlows).values({ ...flow, accountId: second.id });
@@ -81,6 +82,7 @@ test("平台记录的出入金不能归类为收益", async () => {
       source: "platform",
       category: "income",
       externalId: "deposit-1",
+      occurredAt: new Date(),
     }),
   ).rejects.toMatchObject(violates("cash_flows_only_inferred_is_income"));
 });

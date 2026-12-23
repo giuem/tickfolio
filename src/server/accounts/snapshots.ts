@@ -123,6 +123,7 @@ export async function writePlatformCashFlows(
       flows.map((flow) => ({
         accountId,
         date: toDay(flow.occurredAt),
+        occurredAt: flow.occurredAt,
         amount: flow.amount.toString(),
         instrumentId: idOf(flow.instrument),
         source: "platform" as const,

@@ -91,7 +91,8 @@ async function saveHistory(
           target: [prices.instrumentId],
           targetWhere: sql`${prices.isLatest}`,
           set: { ...incoming, date: sql`excluded.date` },
-          setWhere: sql`excluded.as_of >= ${prices.asOf}`,
+          setWhere: sql`excluded.as_of >= ${prices.asOf}
+            and (excluded.as_of, excluded.price) is distinct from (${prices.asOf}, ${prices.price})`,
         })
         .returning({ date: prices.date });
       changed.push(...rows.map((row) => row.date));

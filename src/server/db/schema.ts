@@ -56,6 +56,11 @@ export const accounts = pgTable("accounts", {
   lastSuccessAt: moment(),
   lastError: text(),
   lastErrorAt: moment(),
+  /** 每日数据算到了哪天。过了零点要接着往后算。 */
+  computedThrough: day(),
+  /** 平台自己给出的总资产，用来核对有没有漏掉子账户。 */
+  reportedTotal: numeric(),
+  reportedCurrency: text(),
   /** 不影响同步的提醒，例如 key 带有交易权限。每次同步成功后整体替换。 */
   warnings: jsonb().$type<string[]>().notNull().default([]),
   createdAt: moment().notNull().defaultNow(),
@@ -198,6 +203,8 @@ export const cashFlows = pgTable(
       .notNull()
       .references(() => accounts.id, { onDelete: "cascade" }),
     date: day().notNull(),
+    /** 平台记录的发生时刻。用来判断哪一份快照已经包含这笔钱。 */
+    occurredAt: moment(),
     /** 流入为正。单位是 instrument 的数量，法币就是金额，充值 BTC 就是币数。 */
     amount: numeric().notNull(),
     instrumentId: ref()
@@ -216,7 +223,7 @@ export const cashFlows = pgTable(
     index("cash_flows_account_date").on(t.accountId, t.date),
     check(
       "cash_flows_platform_has_external_id",
-      sql`(${t.source} = 'platform') = (${t.externalId} is not null)`,
+      sql`(${t.source} = 'platform') = (${t.externalId} is not null and ${t.occurredAt} is not null)`,
     ),
     check(
       "cash_flows_only_inferred_is_income",
