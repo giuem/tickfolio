@@ -1,0 +1,276 @@
+import { expect, test } from "vite-plus/test";
+import { addDays, eachDay } from "../calendar";
+import { fxRates } from "../db/schema";
+import { Decimal } from "../decimal";
+import type { InstrumentRef, ProviderPosition } from "../providers/types";
+import { DISPLAY_CURRENCIES, type DisplayCurrency } from "./calculate";
+import { getHoldings } from "./holdings";
+import { getOverview } from "./overview";
+import { getPerformance } from "./performance";
+import { present } from "./present";
+import { RANGES } from "./ranges";
+import { at, coin, createPortfolio, holding, stock, usd } from "./testing";
+
+const apple = stock("AAPL", "苹果");
+const tesla = stock("TSLA", "特斯拉");
+const tencent = stock("00700", "腾讯控股", "HK");
+const bitcoin = coin("BTC");
+const ether = coin("ETH");
+const usdc = coin("USDC");
+const unknown = coin("MYSTERY");
+const hkd: InstrumentRef = { kind: "cash", symbol: "HKD", name: "港元现金", currency: "HKD" };
+const wealth: InstrumentRef = {
+  kind: "fund",
+  market: "CUSTOM",
+  symbol: "internal-1",
+  name: "银行理财",
+  currency: "CNY",
+};
+const inPool = (position: ProviderPosition, key: string): ProviderPosition => ({
+  ...position,
+  group: { key, name: key },
+});
+
+type Portfolio = Awaited<ReturnType<typeof createPortfolio>>;
+const read = ({ db }: Portfolio, currency: DisplayCurrency = "USD") =>
+  db.transaction((tx) => getHoldings(tx, currency));
+/** 金额转成字符串，便于比较。 */
+const readText = async (portfolio: Portfolio) => present(await read(portfolio), { hidden: false });
+const sum = <T>(items: readonly T[], pick: (item: T) => Decimal) =>
+  items.reduce((total, item) => total.plus(pick(item)), new Decimal(0)).toString();
+
+test("总览、持仓和各分组的合计完全一致", async () => {
+  const today = "2026-12-10";
+  const portfolio = await createPortfolio(today);
+  const { db, deps, connect, setPrices } = portfolio;
+  // 固定种子的随机数，失败时可以重现。
+  let seed = 20261224;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const amount = (scale: number, digits = 7) => (random() * scale).toFixed(digits);
+  const days = eachDay("2026-11-05", today);
+
+  const broker = await connect("长桥");
+  const exchange = await connect("币安", "recorded");
+  const wallet = await connect("钱包");
+  for (const [index, day] of days.entries()) {
+    // 最后一天所有账户都有交易。
+    if (index > 0 && day !== today && random() < 0.4) continue;
+    await broker.hold(at(day), [
+      holding(apple, amount(50)),
+      holding(tencent, amount(300)),
+      holding(hkd, amount(90000, 2)),
+      holding(usd, `-${amount(5000, 2)}`),
+      { instrument: wealth, amount: new Decimal(amount(20000, 2)), amountCurrency: "CNY" },
+      // 中途清仓。
+      ...(index < 20 ? [holding(tesla, amount(20))] : []),
+    ]);
+    if (index < 5) continue;
+    if (random() < 0.5) await exchange.record(at(day, "09:00"), bitcoin, amount(0.1));
+    await exchange.hold(at(day), [
+      holding(bitcoin, amount(0.5)),
+      holding(usdc, amount(9000)),
+      ...(day === today ? [] : [holding(ether, amount(3))]),
+    ]);
+    await wallet.hold(at(day), [
+      holding(usdc, amount(3000)),
+      holding(unknown, amount(100)),
+      inPool(holding(ether, amount(5)), "Aave V3"),
+      inPool(holding(usdc, `-${amount(8000)}`), "Aave V3"),
+      inPool(holding(ether, amount(2)), "Uniswap V3"),
+      inPool(holding(usdc, amount(4000)), "Uniswap V3"),
+    ]);
+  }
+  for (const [instrument, base] of [
+    [apple, 200],
+    [tesla, 300],
+    [tencent, 480],
+    [bitcoin, 90000],
+    [ether, 3000],
+    [usdc, 1],
+  ] as const) {
+    await setPrices(
+      instrument,
+      Object.fromEntries(days.map((day) => [day, (base * (0.9 + random() / 5)).toFixed(5)])),
+    );
+  }
+  await db.insert(fxRates).values(
+    days.flatMap((date) => [
+      { date, currency: "CNY", perUsd: (6.8 + random() / 2).toFixed(4), source: "test" },
+      { date, currency: "HKD", perUsd: (7.75 + random() / 10).toFixed(4), source: "test" },
+    ]),
+  );
+  for (const account of [broker, exchange, wallet]) await account.recompute();
+
+  for (const currency of DISPLAY_CURRENCIES) {
+    const { total, assets, groups, leftover } = await read(portfolio, currency);
+    const all = (await getPerformance(db, currency))!;
+    expect(total.value.toString()).toBe(all.closing);
+    expect(total.gain.toString()).toBe(all.gain);
+    expect(total.dayGain.toString()).toBe(all.points.at(-1)!.gain);
+    // 用例里确实有清仓的资产和差额，下面的相等才有意义。
+    expect(leftover.cleared.names.toSorted()).toEqual(["ETH", "特斯拉"]);
+    expect(leftover.unassigned.gain.isZero()).toBe(false);
+
+    for (const field of ["category", "account"] as const) {
+      expect(groups[field].length).toBeGreaterThan(2);
+      expect(sum(groups[field], (group) => group.value)).toBe(all.closing);
+      for (const key of ["dayGain", "gain"] as const) {
+        const grouped = [...groups[field], leftover.total];
+        expect(sum(grouped, (group) => group[key])).toBe(total[key].toString());
+      }
+      for (const group of groups[field]) {
+        const members = assets.filter((asset) => asset[field] === group.key);
+        for (const key of ["value", "dayGain", "gain"] as const) {
+          expect(sum(members, (asset) => asset[key])).toBe(group[key].toString());
+        }
+      }
+    }
+
+    for (const range of RANGES) {
+      const overview = await getOverview(db, deps.findProvider, { currency, range });
+      if (overview.state === "empty") throw new Error("应该有数据");
+      expect(overview.total).toEqual(total);
+      expect(overview.performance.closing.toString()).toBe(all.closing);
+      const { opening, netFlow, gain } = overview.performance;
+      expect(opening.plus(netFlow).plus(gain).toString()).toBe(all.closing);
+      for (const field of ["category", "account"] as const) {
+        expect(sum(overview.groups[field], (group) => group.value)).toBe(all.closing);
+      }
+    }
+  }
+});
+
+test("今日涨跌只算昨天就持有的部分，几个账户里的同一资产合并", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const [first, second] = [await portfolio.connect("甲"), await portfolio.connect("乙")];
+  await first.hold(at("2026-12-08"), [holding(apple, "10"), holding(usd, "5000")]);
+  await second.hold(at("2026-12-08"), [holding(apple, "30")]);
+  // 今天用 1000 美元加仓，并新买入特斯拉。
+  await first.hold(at("2026-12-10"), [
+    holding(apple, "20"),
+    holding(tesla, "5"),
+    holding(usd, "2400"),
+  ]);
+  await portfolio.setPrices(apple, { "2026-12-09": "100", "2026-12-10": "110" });
+  await portfolio.setPrices(tesla, { "2026-12-10": "300" });
+  await first.recompute();
+  await second.recompute();
+  const { assets, movers, total } = await readText(portfolio);
+  expect(assets.map(({ name, accountName, dayRate }) => [name, accountName, dayRate])).toEqual([
+    ["苹果", "乙", "0.1"],
+    ["美元现金", "甲", "0"],
+    ["苹果", "甲", "0.1"],
+    ["特斯拉", "甲", null],
+  ]);
+  expect(movers).toEqual([{ name: "苹果", dayGain: "400", dayRate: "0.1" }]);
+  expect(total.dayRate).toBe("0.044444");
+});
+
+test("说明没有价格、沿用旧价格和只填了金额的资产", async () => {
+  // 12 月 14 日是周一，上一个交易日是 11 日周五。
+  const portfolio = await createPortfolio("2026-12-14");
+  const account = await portfolio.connect("手动录入");
+  await account.hold(at("2026-12-07"), [
+    holding(apple, "1"),
+    holding(tesla, "1"),
+    holding(bitcoin, "1"),
+    holding(unknown, "5"),
+    { instrument: wealth, amount: new Decimal("7000"), amountCurrency: "CNY" },
+  ]);
+  await portfolio.setPrices(apple, { "2026-12-11": "200" });
+  await portfolio.setPrices(tesla, { "2026-12-10": "300" });
+  await portfolio.setPrices(bitcoin, { "2026-12-12": "90000" });
+  await account.recompute();
+  const { assets } = await readText(portfolio);
+  const notes = assets.map(({ name, symbol, value, note }) => [name, symbol, value, note]);
+  expect(notes).toEqual([
+    ["BTC", "BTC", "90000", { kind: "old", day: "2026-12-12" }],
+    ["银行理财", null, "1000", { kind: "amount_only" }],
+    ["特斯拉", "TSLA", "300", { kind: "old", day: "2026-12-10" }],
+    ["苹果", "AAPL", "200", null],
+    ["MYSTERY", "MYSTERY", "0", { kind: "missing" }],
+  ]);
+});
+
+test("DeFi 仓位合成一行，列出代币和负债，不和钱包里的同一代币混在一起", async () => {
+  const portfolio = await createPortfolio("2026-12-09");
+  const account = await portfolio.connect("钱包");
+  const positions = [
+    holding(usdc, "500"),
+    inPool(holding(ether, "6"), "Aave V3"),
+    inPool(holding(usdc, "-5000"), "Aave V3"),
+    inPool(holding(unknown, "9"), "Aave V3"),
+  ];
+  await account.hold(at("2026-12-08"), positions);
+  await portfolio.setPrices(ether, { "2026-12-08": "3000", "2026-12-09": "3100" });
+  await portfolio.setPrices(usdc, { "2026-12-08": "1" });
+  await account.recompute();
+  const { assets, groups } = await readText(portfolio);
+  expect(assets).toMatchObject([
+    {
+      name: "Aave V3",
+      symbol: null,
+      category: "DeFi",
+      legs: [
+        { symbol: "ETH", value: "18600" },
+        { symbol: "MYSTERY", value: null },
+        { symbol: "USDC", value: "-5000" },
+      ],
+      value: "13600",
+      dayGain: "600",
+      // 昨天的净值是 13000。
+      dayRate: "0.046154",
+    },
+    { name: "USDC", category: "现金", value: "500", legs: [] },
+  ]);
+  expect(groups.category.map(({ label, value }) => `${label} ${value}`)).toEqual([
+    "DeFi 13600",
+    "现金 500",
+  ]);
+});
+
+test("刚过零点时，等所有账户都算到新的一天才换日期", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const [first, second, emptied] = [
+    await portfolio.connect("甲"),
+    await portfolio.connect("乙"),
+    await portfolio.connect("丙"),
+  ];
+  for (const account of [first, second, emptied]) {
+    await account.hold(at("2026-12-07"), [holding(usd, "100")]);
+  }
+  await emptied.hold(at("2026-12-08"), []);
+  await emptied.recompute();
+  await first.recompute();
+  await second.recompute({ from: "0001-01-01", to: "2026-12-09" });
+  expect(await read(portfolio)).toMatchObject({ through: "2026-12-09", total: { share: "1" } });
+  expect((await getPerformance(portfolio.db, "USD"))!.closing).toBe("200");
+  await second.recompute({ from: "2026-12-10" });
+  expect((await read(portfolio)).through).toBe("2026-12-10");
+});
+
+test("期初那天什么都没有持有时，后来的入金不算期初", async () => {
+  const today = "2026-12-10";
+  const portfolio = await createPortfolio(today);
+  const account = await portfolio.connect("甲");
+  await account.hold(at("2026-12-01"), [holding(usd, "100")]);
+  await account.hold(at("2026-12-02"), []);
+  await account.hold(at("2026-12-08"), [holding(usd, "300")]);
+  await account.recompute();
+  const week = (await getPerformance(portfolio.db, "USD", addDays(today, -7)))!;
+  expect(week).toMatchObject({ opening: "0", netFlow: "300", gain: "0", closing: "300" });
+});
+
+test("没有数据时返回空列表", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  expect(await read(portfolio)).toMatchObject({ since: null, assets: [], movers: [] });
+  const query = { currency: "USD", range: "all" } as const;
+  const load = () => getOverview(portfolio.db, portfolio.deps.findProvider, query);
+  expect(await load()).toEqual({ state: "empty", connected: false });
+  // 有账户但所有资产都没有价格。
+  const account = await portfolio.connect("手动录入");
+  await account.hold(at("2026-12-10"), [holding(unknown, "5")]);
+  await account.recompute();
+  expect(await load()).toEqual({ state: "empty", connected: true });
+  expect((await read(portfolio)).assets).toMatchObject([{ note: { kind: "missing" } }]);
+});

@@ -54,3 +54,22 @@ export function formatDate(date: string) {
   const [year, month, day] = date.split("-");
   return `${year} 年 ${Number(month)} 月 ${Number(day)} 日`;
 }
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** 日期和钟点都按北京时间，和每日结算的分界一致。 */
+const toBeijing = (moment: number) => new Date(moment + 8 * HOUR).toISOString();
+
+/** 距现在多久。now 由 loader 给出，服务端和浏览器算出的文字才会一样。 */
+export function formatMoment(at: string, now: string) {
+  const [then, current] = [Date.parse(at), Date.parse(now)];
+  const minutes = Math.floor((current - then) / MINUTE);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const [date = "", time = ""] = toBeijing(then).split("T");
+  const clock = time.slice(0, 5);
+  if (date === toBeijing(current).slice(0, 10)) return `今天 ${clock}`;
+  if (date === toBeijing(current - 24 * HOUR).slice(0, 10)) return `昨天 ${clock}`;
+  const sameYear = date.slice(0, 4) === toBeijing(current).slice(0, 4);
+  return sameYear ? formatDate(date).slice(7) : formatDate(date);
+}

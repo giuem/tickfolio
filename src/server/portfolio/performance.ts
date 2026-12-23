@@ -1,4 +1,5 @@
-import { and, eq, gte, min, sum } from "drizzle-orm";
+import { and, between, eq, sql, sum } from "drizzle-orm";
+import type { Transaction } from "../accounts/snapshots";
 import type { Database } from "../db/client";
 import { dailyValues } from "../db/schema";
 import { Decimal } from "../decimal";
@@ -13,17 +14,42 @@ export interface PerformancePoint {
 }
 
 /**
+ * 每日数据的第一天和最后一天。
+ * 各账户是先后重算的，有的账户还没算到最新一天时，取大家都算到的那天，否则合计会少几个账户。
+ * 最后一天金额为零的账户已经清空，之后不再有数据，不算在内。
+ */
+export async function getPeriod(db: Database | Transaction) {
+  const { rows } = await db.execute<{ first: string | null; through: string }>(sql`
+    with last_days as (
+      select account_id, min(date) as first, max(date) as last
+      from daily_values where currency = 'USD' group by account_id
+    )
+    select min(first)::text as first, coalesce(
+      min(last) filter (where exists (
+        select from daily_values
+        where currency = 'USD' and date = last and value <> 0
+          and daily_values.account_id = last_days.account_id
+      )),
+      greatest(max(last), (select max(computed_through) from accounts))
+    )::text as through
+    from last_days
+  `);
+  const { first, through } = rows[0]!;
+  return first ? { first, through } : undefined;
+}
+
+/**
  * 从 baseline 当天结束到现在的表现。baseline 早于第一笔数据时，从有数据的第一天开始。
  * 期初 + 净入金 + 收益 = 当前。
  */
-export async function getPerformance(db: Database, currency: DisplayCurrency, baseline?: string) {
-  const scope = eq(dailyValues.currency, currency);
-  const [first] = await db
-    .select({ date: min(dailyValues.date) })
-    .from(dailyValues)
-    .where(scope);
-  if (!first?.date) return undefined;
-  const from = baseline && baseline > first.date ? baseline : first.date;
+export async function getPerformance(
+  db: Database | Transaction,
+  currency: DisplayCurrency,
+  baseline?: string,
+) {
+  const period = await getPeriod(db);
+  if (!period) return undefined;
+  const from = baseline && baseline > period.first ? baseline : period.first;
   const days = await db
     .select({
       date: dailyValues.date,
@@ -32,9 +58,11 @@ export async function getPerformance(db: Database, currency: DisplayCurrency, ba
       gain: sum(dailyValues.gain),
     })
     .from(dailyValues)
-    .where(and(scope, gte(dailyValues.date, from)))
+    .where(and(eq(dailyValues.currency, currency), between(dailyValues.date, from, period.through)))
     .groupBy(dailyValues.date)
     .orderBy(dailyValues.date);
+  // 期初那天什么都没有持有时没有数据，不能把后来的入金当成期初。
+  if (days[0]?.date !== from) days.unshift({ date: from, value: "0", netFlow: "0", gain: "0" });
 
   const opening = new Decimal(days[0]?.value ?? 0);
   let value = opening;

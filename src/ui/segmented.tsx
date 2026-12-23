@@ -9,6 +9,8 @@ export function Segmented<T extends string>(props: {
   onChange: (value: T) => void;
   /** 选项较多时使用：手机上占满一行，各项等宽。 */
   stretch?: boolean;
+  /** 放在页头时使用：手机上留白更窄。 */
+  compact?: boolean;
 }) {
   return (
     <SegmentedControl<T>
@@ -26,6 +28,7 @@ export function Segmented<T extends string>(props: {
             class={[
               "rounded-md px-2.5 py-0.75 text-control whitespace-nowrap text-muted hover:text-text data-checked:bg-raised data-checked:font-semibold data-checked:text-text",
               props.stretch && "max-sm:flex-1 max-sm:px-0.5",
+              props.compact && "max-sm:px-1.75",
             ]}
           >
             {option.label}

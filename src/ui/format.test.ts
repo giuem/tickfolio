@@ -4,6 +4,7 @@ import {
   directionOf,
   formatAxis,
   formatDate,
+  formatMoment,
   formatMoney,
   formatPercent,
   sharesOf,
@@ -78,4 +79,17 @@ test.each([
 
 test("日期", () => {
   expect(formatDate("2026-01-05")).toBe("2026 年 1 月 5 日");
+});
+
+test.each([
+  ["2026-12-24T04:00:30Z", "刚刚"],
+  // 服务器时钟稍慢时，不出现负数。
+  ["2026-12-24T04:02:00Z", "刚刚"],
+  ["2026-12-24T03:48:00Z", "13 分钟前"],
+  ["2026-12-23T23:30:00Z", "今天 07:30"],
+  ["2026-12-23T12:10:00Z", "昨天 20:10"],
+  ["2026-12-22T15:59:00Z", "12 月 22 日"],
+  ["2025-12-31T15:59:00Z", "2025 年 12 月 31 日"],
+])("%s 显示为%s", (at, expected) => {
+  expect(formatMoment(at, "2026-12-24T04:01:00Z")).toBe(expected);
 });

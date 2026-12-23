@@ -58,6 +58,13 @@ export function nextCryptoCheck(now: Date) {
   return new Date(Math.min(now.getTime() + INTRADAY, midnight.getTime()));
 }
 
+/** 到 today 为止至少应该有哪天的价格，比这更早说明沿用了旧价格。加密货币每天都有，其余的周末休市。 */
+export function expectedPriceDay(kind: string, today: string) {
+  let day = addDays(today, -1);
+  while (kind !== "crypto" && isWeekend(day)) day = addDays(day, -1);
+  return day;
+}
+
 /** 把按交易日排列的日线分成已收盘的和进行中的。 */
 export function fromSessionBars(
   market: Market,
