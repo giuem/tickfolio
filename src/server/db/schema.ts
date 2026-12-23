@@ -68,6 +68,20 @@ export const accounts = pgTable("accounts", {
   createdAt: moment().notNull().defaultNow(),
 });
 
+/** 补接入以前的历史。补到了哪天看最早的快照，所以中断后可以接着补。 */
+export const backfills = pgTable("backfills", {
+  accountId: ref()
+    .primaryKey()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  /** 用户要求从哪天开始。 */
+  since: day().notNull(),
+  /** 在此之前不重试。 */
+  retryAt: moment(),
+  lastError: text(),
+  /** 已经补到 since，或者平台没有更早的记录。 */
+  finishedAt: moment(),
+});
+
 /** 已经跳转到平台、还没有返回的授权。 */
 export const oauthRequests = pgTable(
   "oauth_requests",

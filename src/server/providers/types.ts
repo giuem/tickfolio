@@ -46,6 +46,14 @@ export interface DateRange {
   to: Date;
 }
 
+/** 接入以前某一天结束时的完整持仓。 */
+export interface HistoryDay {
+  takenAt: Date;
+  positions: ProviderPosition[];
+  /** 这一刻之后，到后一份快照为止发生的出入金，包含后一份快照的那一刻。 */
+  cashFlows: ProviderCashFlow[];
+}
+
 /** 一次更新从头到尾用同一个对象，可以用它作为键，让几个方法共用一次请求的结果。 */
 export interface Context<C> {
   credentials: C;
@@ -96,4 +104,14 @@ export interface PositionProvider<C = unknown> {
   /** 要么返回完整持仓，要么抛错。任何一个子账户失败都要抛错，否则资产会凭空减少。 */
   fetchPositions(ctx: Context<C>): Promise<PositionSnapshot>;
   fetchCashFlows?(ctx: Context<C>, range: DateRange): Promise<ProviderCashFlow[]>;
+  /** 平台能给出过去每天的完整持仓时才实现。 */
+  history?: {
+    /** 显示在设置里，例如大约要多久。 */
+    note: string;
+    /**
+     * 从 before 的前一天开始，从新到旧逐日给出，中间不能缺少任何一天。
+     * 到 since（北京时间的日期）为止，或者平台没有更早的记录时结束。
+     */
+    fetch(ctx: Context<C>, range: { since: string; before: Date }): AsyncIterable<HistoryDay>;
+  };
 }

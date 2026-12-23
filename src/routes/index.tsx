@@ -125,7 +125,7 @@ function Content(props: { overview: Overview; now: string }) {
         ]}
         result={{ label: "当前资产", value: performance().closing }}
       />
-      <Trend points={performance().points} />
+      <Trend performance={performance()} />
       <div class="mt-8 grid gap-8 sm:grid-cols-2">
         <Distribution groups={props.overview.groups} />
         <Movers movers={props.overview.movers} />
@@ -179,7 +179,7 @@ function Freshness(props: {
   );
 }
 
-function Trend(props: { points: Overview["performance"]["points"] }) {
+function Trend(props: { performance: Overview["performance"] }) {
   const navigate = useNavigate();
   // 点击后立刻切换选中项，不等新数据。
   const search = useRouterState({ select: (state) => state.location.search });
@@ -198,7 +198,11 @@ function Trend(props: { points: Overview["performance"]["points"] }) {
         />
       </div>
       <div class="mt-4">
-        <ValueChart points={props.points} label={`${label()}资产与本金走势`} />
+        <ValueChart
+          points={props.performance.points}
+          label={`${label()}资产与本金走势`}
+          incompleteBefore={props.performance.incompleteBefore ?? undefined}
+        />
       </div>
     </section>
   );

@@ -3,7 +3,7 @@ import { createServerFn } from "@tanstack/solid-start";
 import { getRequest } from "@tanstack/solid-start/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { toDay } from "../calendar";
+import { addDays, toDay } from "../calendar";
 import { getDb } from "../db/client";
 import { accounts, instrumentKind, syncSchedule } from "../db/schema";
 import { Decimal } from "../decimal";
@@ -17,6 +17,7 @@ import { toProviderError } from "../providers/errors";
 import { manual } from "../providers/manual";
 import { listProviders } from "../providers/registry";
 import type { InstrumentRef, PositionProvider } from "../providers/types";
+import { requestBackfill, stopBackfill } from "./backfill";
 import { getSyncDeps } from "./deps";
 import { deleteAccount, intervalOf, listAccounts, setEnabled, updateSettings } from "./manage";
 import { createManualAccount, listManualHoldings, saveManualEntry } from "./manual";
@@ -49,6 +50,8 @@ function describeProvider(provider: PositionProvider) {
     help,
     auth: auth.type,
     fields: auth.type === "fields" ? auth.fields : [],
+    /** 能补接入以前的历史时，给出说明。 */
+    historyNote: provider.history?.note,
     /** 可以选的更新频率和实际间隔。平台限制下和默认一样的不重复列出。 */
     schedules: schedules
       .map((schedule) => ({ schedule, interval: intervalOf(provider, schedule) }))
@@ -84,6 +87,13 @@ export const loadSources = createServerFn().handler(async () => {
         value: account.value,
         busy: syncing.has(account.id) ? "syncing" : account.settling ? "settling" : undefined,
         history: account.history,
+        /** 补历史时默认往前补一年。 */
+        suggestedSince: account.history.since && addDays(account.history.since, -365),
+        backfill: account.backfill && {
+          since: account.backfill.since,
+          isFinished: account.backfill.finishedAt !== null,
+          lastError: account.backfill.lastError ?? undefined,
+        },
       })),
       display,
     ),
@@ -192,6 +202,26 @@ export const removeSource = createServerFn({ method: "POST" })
   .validator(z.object({ accountId }))
   .handler(({ data }) => deleteAccount(getDb(), data.accountId));
 
+const isPastDay = (day: string) =>
+  z.iso.date().safeParse(day).success && day >= EARLIEST && day <= toDay(new Date());
+
+/** 在后台补接入以前的历史。 */
+export const startBackfill = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId, since: z.string() }))
+  .handler(async ({ data: { accountId, since } }): Promise<{ error?: string }> => {
+    const deps = getSyncDeps();
+    const account = await findAccount(deps, accountId);
+    if (!deps.findProvider(account.providerId).history) return { error: "这个平台不能补历史。" };
+    if (!isPastDay(since)) return { error: "日期不能晚于今天，也不能早于 2000 年。" };
+    await requestBackfill(deps.db, accountId, since);
+    void getJobs().runBackfills();
+    return {};
+  });
+
+export const cancelBackfill = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId }))
+  .handler(({ data }) => stopBackfill(getDb(), data.accountId));
+
 const instrument = z.object({
   kind: z.enum(instrumentKind.enumValues),
   symbol: z.string().trim().min(1).max(100),
@@ -283,7 +313,7 @@ export const saveEntry = createServerFn({ method: "POST" })
     if (!value) return { error: `${data.mode === "quantity" ? "数量" : "金额"}要填数字。` };
     const price = data.price === undefined ? undefined : parseNumber(data.price);
     if (data.price !== undefined && !price?.gte(0)) return { error: "单价要填不小于 0 的数字。" };
-    if (!z.iso.date().safeParse(day).success || day < EARLIEST || day > toDay(new Date())) {
+    if (!isPastDay(day)) {
       return { error: "日期不能晚于今天，也不能早于 2000 年。" };
     }
     const deps = getSyncDeps();
@@ -297,7 +327,7 @@ export const saveEntry = createServerFn({ method: "POST" })
       price,
     });
     await Promise.race([
-      getJobs().settleManualEntry(day),
+      getJobs().settleHistory(day),
       sleep(PRICE_WAIT, undefined, { ref: false }),
     ]);
     return {};

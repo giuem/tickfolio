@@ -142,7 +142,7 @@ function Content(props: { result: Result }) {
 const sources: Record<Flow["source"], string> = {
   platform: "平台记录",
   inferred: "根据持仓变化识别",
-  initial: "首次接入",
+  initial: "最初持仓",
 };
 
 const createColumns = (toggle: (flow: Flow) => Promise<void>): Column<Flow>[] => [

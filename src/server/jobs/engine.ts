@@ -1,5 +1,6 @@
 import { and, eq, lte, min } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
+import { dueBackfills, runBackfill } from "../accounts/backfill";
 import { syncAccount, type SyncDeps } from "../accounts/sync";
 import { accounts, fxRates } from "../db/schema";
 import { reconcile } from "../portfolio/reconcile";
@@ -25,6 +26,7 @@ export class JobEngine {
   readonly #stopping = new AbortController();
   #timer: NodeJS.Timeout | undefined;
   #refreshing: Promise<void> | undefined;
+  #backfilling: Promise<void> | undefined;
   #nextFxAt = 0;
 
   constructor(connectionString: string, deps: SyncDeps) {
@@ -51,6 +53,7 @@ export class JobEngine {
     const tick = () => {
       this.enqueueDue().catch((error: unknown) => console.error("安排更新失败", error));
       void this.refreshPrices();
+      void this.runBackfills();
     };
     tick();
     this.#timer = setInterval(tick, TICK);
@@ -75,14 +78,30 @@ export class JobEngine {
     await recomputeStale(this.#deps);
   }
 
+  /** 接着补还没补完的历史。进度就是数据库里最早的快照，所以和价格一样不需要排队。 */
+  runBackfills() {
+    this.#backfilling ??= this.#runBackfills()
+      .catch((error: unknown) => console.error("补历史失败", error))
+      .finally(() => (this.#backfilling = undefined));
+    return this.#backfilling;
+  }
+
+  async #runBackfills() {
+    const { signal } = this.#stopping;
+    for (const accountId of await dueBackfills(this.#deps.db)) {
+      if (signal.aborted) return;
+      await runBackfill({ ...this.#deps, signal }, accountId, (day) => this.settleHistory(day));
+    }
+  }
+
   /** 有新资产时调用。正在进行的一轮可能在资产入库之前就开始了，所以等它结束后再跑一轮。 */
   async refreshNewInstruments() {
     await this.#refreshing;
     await this.refreshPrices();
   }
 
-  /** 手动录入后调用，day 是录入的日期。它早于已有的汇率时，汇率也要重新取。 */
-  async settleManualEntry(day: string) {
+  /** 加入以前的数据后调用，day 是最早的日期。它早于已有的汇率时，汇率也要重新取。 */
+  async settleHistory(day: string) {
     const [earliest] = await this.#deps.db.select({ day: min(fxRates.date) }).from(fxRates);
     await this.#refreshing;
     if (!earliest?.day || day < earliest.day) this.#nextFxAt = 0;
@@ -106,7 +125,7 @@ export class JobEngine {
   async stop(timeout = STOP_TIMEOUT) {
     clearInterval(this.#timer);
     this.#stopping.abort();
-    await this.#refreshing;
+    await Promise.all([this.#refreshing, this.#backfilling]);
     await this.#boss.stop({ graceful: true, timeout });
   }
 

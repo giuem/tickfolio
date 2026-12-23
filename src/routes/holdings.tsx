@@ -118,7 +118,7 @@ function Content(props: { holdings: Holdings }) {
         {(since) => (
           <p class="mt-1 text-caption text-muted">
             累计收益共 <Money value={props.holdings.total.gain} signed colored />
-            ，从 {formatDate(since())}接入时算起，和按成本价算的盈亏不同。
+            ，从 {formatDate(since())}算起，和按成本价算的盈亏不同。
           </p>
         )}
       </Show>

@@ -5,6 +5,7 @@ import { sessionClose } from "../../prices/sessions";
 import { cashInstrument, toCurrency } from "../cash";
 import { TemporaryError } from "../errors";
 import type { PositionSnapshot, ProviderCashFlow, ProviderPosition } from "../types";
+import type { ReportRange } from "./flex";
 import { contractFields, toInstrument } from "./instruments";
 import { findChild, type XmlElement } from "./xml";
 
@@ -153,12 +154,19 @@ const sum = (values: Decimal[]) =>
 const isDeposit = (type: string) =>
   type === "Deposits/Withdrawals" || type === "Deposits & Withdrawals";
 
-const statementHeader = z.object({ accountId: z.string().min(1), fromDate: flexDate });
+const statementHeader = z.object({
+  accountId: z.string().min(1),
+  fromDate: flexDate,
+  toDate: flexDate.optional(),
+});
 
-function readStatement(statement: XmlElement) {
+function readStatement(statement: XmlElement, range: ReportRange | undefined) {
   const header = statementHeader.safeParse(statement.attributes);
   if (!header.success) throw misconfigured("Date Format 要选 yyyyMMdd");
-  if (statement.attributes.period !== "Last365CalendarDays") {
+  if (range && header.data.toDate !== range.to) {
+    throw new TemporaryError(`IBKR 没有给出截至 ${range.to} 的报表。`);
+  }
+  if (!range && statement.attributes.period !== "Last365CalendarDays") {
     throw misconfigured("Period 要选 Last 365 Calendar Days");
   }
   const missing = sections.filter(({ tag }) => !findChild(statement, tag));
@@ -217,7 +225,7 @@ function readAccruals(nav: NetAssetValue, base: string): ProviderPosition {
 }
 
 /** 报表日期对应的时刻，取美股收盘。持仓、单价和出入金都用它，才会落在同一天。 */
-const settledAt = (reportDate: string) => sessionClose("US", reportDate);
+export const settledAt = (reportDate: string) => sessionClose("US", reportDate);
 
 function readCashFlows(
   statement: XmlElement,
@@ -259,20 +267,31 @@ export interface Report {
   cashFlows: ProviderCashFlow[];
   /** 这个时刻之后的出入金都在报表里。 */
   coveredSince: Date;
+  /** 有净值的日期，从旧到新。不含开户后还没有入金的日子。 */
+  days: string[];
 }
 
-/** 一次读完整份报表，这样连接时就能发现缺少的内容，不用等到第一次取出入金。 */
-export function readReport(root: XmlElement): Report {
-  const statements = (findChild(root, "FlexStatements")?.children ?? []).map(readStatement);
+/**
+ * 一次读完整份报表，这样连接时就能发现缺少的内容，不用等到第一次取出入金。
+ * 请求时指定了日期的，要用 range 核对，避免把别的日期当成那天的持仓。
+ */
+export function readReport(root: XmlElement, range?: ReportRange): Report {
+  const statements = (findChild(root, "FlexStatements")?.children ?? []).map((statement) =>
+    readStatement(statement, range),
+  );
   if (statements.length === 0) throw new TemporaryError("IBKR 返回的报表里没有账户。");
   if (new Set(statements.map(({ accountId }) => accountId)).size < statements.length) {
     throw misconfigured("Breakout by Day 要选 No");
   }
-  const reportDate = statements
-    .flatMap(({ history }) => history.map((row) => row.reportDate))
-    .toSorted()
-    .at(-1);
+  const navs = statements
+    .flatMap(({ history }) => history)
+    .toSorted((a, b) => (a.reportDate < b.reportDate ? -1 : 1));
+  const reportDate = navs.at(-1)?.reportDate;
   if (!reportDate) throw new TemporaryError("IBKR 返回的报表里没有净值。");
+  if (range && reportDate !== range.to) {
+    throw new TemporaryError(`IBKR 的报表里没有 ${range.to} 的净值。`);
+  }
+  const funded = navs.find(({ total }) => !total.isZero())?.reportDate;
 
   const accounts = statements.map(({ statement, accountId, base, history }) => {
     const nav = history.find((row) => row.reportDate === reportDate);
@@ -317,5 +336,8 @@ export function readReport(root: XmlElement): Report {
     },
     cashFlows: accounts.flatMap((account) => account.cashFlows),
     coveredSince: settledAt(addDays(start, -1)),
+    days: funded
+      ? [...new Set(navs.map((row) => row.reportDate).filter((day) => day >= funded))]
+      : [],
   };
 }

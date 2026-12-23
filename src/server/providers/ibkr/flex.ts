@@ -10,7 +10,7 @@ const headers = { "user-agent": `Node.js/${process.versions.node}` };
 
 const MINUTE = 60_000;
 /** 每个 Token 每分钟最多 10 次请求。 */
-const POLL_INTERVAL = 7_000;
+const INTERVAL = 7_000;
 /** 任务最长 10 分钟，这里留出余量。 */
 const POLL_TIMEOUT = 5 * MINUTE;
 /** 官方没有说明 1025 会持续多久，实际反馈是几小时。 */
@@ -38,10 +38,21 @@ export type FlexContext = Pick<
   "credentials" | "fetch" | "signal"
 >;
 
+/** 每个 Token 下一次可以请求的时刻。补历史和日常更新可能同时进行，要共用额度。 */
+const readyAt = new Map<string, number>();
+
+async function waitTurn({ credentials: { token }, signal }: FlexContext) {
+  const now = Date.now();
+  const at = Math.max(now, readyAt.get(token) ?? 0);
+  readyAt.set(token, at + INTERVAL);
+  if (at > now) await sleep(at - now, undefined, { signal });
+}
+
 /** 请求一次。还没准备好时返回 undefined。 */
-async function call(ctx: FlexContext, endpoint: string, query: string) {
+async function call(ctx: FlexContext, endpoint: string, params: Record<string, string>) {
+  await waitTurn(ctx);
   const url = new URL(`${SERVICE}/${endpoint}`);
-  url.search = new URLSearchParams({ t: ctx.credentials.token, q: query, v: "3" }).toString();
+  url.search = new URLSearchParams({ t: ctx.credentials.token, v: "3", ...params }).toString();
   const { status, text } = await requestText(ctx, url, { headers });
   let root: XmlElement;
   try {
@@ -58,19 +69,29 @@ async function call(ctx: FlexContext, endpoint: string, query: string) {
   if (code === "1025") {
     throw new RateLimitedError("失败次数过多，IBKR 暂时拒绝了所有请求。", after(LOCKOUT));
   }
+  if (code === "1003") throw new TemporaryError("IBKR 没有这段时间的报表（1003）。");
   throw new TemporaryError(`IBKR 返回了错误 ${code}。`);
 }
 
-/** 让 IBKR 生成报表，等它完成后取回。 */
-export async function downloadReport(ctx: FlexContext): Promise<XmlElement> {
-  const receipt = await call(ctx, "SendRequest", ctx.credentials.queryId);
+/** 报表的日期范围，包含两端，最长 365 天。 */
+export interface ReportRange {
+  from: string;
+  to: string;
+}
+
+/** 让 IBKR 生成报表，等它完成后取回。不填 range 时用 Query 里设置的周期。 */
+export async function downloadReport(ctx: FlexContext, range?: ReportRange): Promise<XmlElement> {
+  const compact = (date: string) => date.replaceAll("-", "");
+  const receipt = await call(ctx, "SendRequest", {
+    q: ctx.credentials.queryId,
+    ...(range && { fd: compact(range.from), td: compact(range.to) }),
+  });
   if (!receipt) throw new TemporaryError("IBKR 暂时不能生成报表，稍后会重试。");
   const reference = findChild(receipt, "ReferenceCode")?.text;
   if (!reference) throw new TemporaryError("IBKR 没有返回报表编号。");
   const deadline = Date.now() + POLL_TIMEOUT;
   while (Date.now() < deadline) {
-    await sleep(POLL_INTERVAL, undefined, { signal: ctx.signal });
-    const report = await call(ctx, "GetStatement", reference);
+    const report = await call(ctx, "GetStatement", { q: reference });
     if (report) return report;
   }
   throw new TemporaryError("IBKR 还没有生成好报表，稍后会重试。");

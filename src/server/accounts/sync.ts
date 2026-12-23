@@ -136,7 +136,11 @@ export async function findAccount({ db }: SyncDeps, accountId: number) {
  * 取出凭证，需要时先刷新令牌并立即保存。
  * 刷新期间锁住这一行：很多平台的 refresh token 只能用一次，并发刷新会让其中一个失效。
  */
-async function loadCredentials(deps: SyncDeps, accountId: number, provider: PositionProvider) {
+export async function loadCredentials(
+  deps: SyncDeps,
+  accountId: number,
+  provider: PositionProvider,
+) {
   const { auth } = provider;
   if (auth.type === "none") return undefined;
   return deps.db.transaction(async (tx) => {
@@ -156,6 +160,27 @@ async function loadCredentials(deps: SyncDeps, accountId: number, provider: Posi
   });
 }
 
+/** 记下失败的原因，并安排下次什么时候再试。凭证失效时不再重试，等用户重新连接。 */
+export async function recordFailure(
+  { db, findProvider }: SyncDeps,
+  account: typeof accounts.$inferSelect,
+  error: ProviderError,
+) {
+  const now = new Date();
+  await db
+    .update(accounts)
+    .set({
+      ...planNextSync(account, findProvider(account.providerId).schedule, now, error),
+      lastError: error.message,
+      lastErrorAt: now,
+      // 更新期间用户可能刚好停用了账户，不要覆盖。
+      ...(error.kind === "credentials" && {
+        status: sql`case when ${accounts.status} = 'disabled' then ${accounts.status} else 'reauth_required' end`,
+      }),
+    })
+    .where(eq(accounts.id, account.id));
+}
+
 /** 更新一个账户。失败时保留上一次的快照，只记录错误，并把归类后的错误返回给调用方。 */
 export async function syncAccount(
   deps: SyncDeps,
@@ -171,19 +196,7 @@ export async function syncAccount(
   } catch (cause) {
     const error = toProviderError(cause);
     console.error(`账户 ${accountId}（${provider.name}）更新失败`, error);
-    const now = new Date();
-    await deps.db
-      .update(accounts)
-      .set({
-        ...planNextSync(account, provider.schedule, now, error),
-        lastError: error.message,
-        lastErrorAt: now,
-        // 更新期间用户可能刚好停用了账户，不要覆盖。
-        ...(error.kind === "credentials" && {
-          status: sql`case when ${accounts.status} = 'disabled' then ${accounts.status} else 'reauth_required' end`,
-        }),
-      })
-      .where(eq(accounts.id, accountId));
+    await recordFailure(deps, account, error);
     return error;
   }
 }

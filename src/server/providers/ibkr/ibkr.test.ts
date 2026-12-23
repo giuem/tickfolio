@@ -84,14 +84,16 @@ function setup(body: string) {
 }
 const fetchReport = (body: string) => ibkr.fetchPositions(setup(body).ctx);
 
-/** 依次返回准备好的内容，最后一个会一直重复。 */
+let tokens = 0;
+/** 依次返回准备好的内容，最后一个会一直重复。每次用新的 Token，因为同一个 Token 的请求要间隔开。 */
 function replayInOrder(...bodies: string[]) {
   const times: number[] = [];
   const { fetch, requests } = replay({}, () => {
     times.push(Date.now() - START.getTime());
     return new Response(bodies.length > 1 ? bodies.shift() : bodies[0]);
   });
-  return { ctx: createContext(credentials, fetch), requests, times };
+  const ctx = createContext({ ...credentials, token: `token-${++tokens}` }, fetch);
+  return { ctx, requests, times };
 }
 
 const valueOf = (item: ProviderPosition) =>

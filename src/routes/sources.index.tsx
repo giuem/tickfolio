@@ -10,10 +10,11 @@ import {
 } from "~/server/accounts/functions";
 import { Button } from "~/ui/button";
 import { DisplayScope } from "~/ui/display";
-import { formatMoment } from "~/ui/format";
+import { formatDate, formatMoment } from "~/ui/format";
 import { Money } from "~/ui/money";
 import { Notice } from "~/ui/notice";
 import { type Column, Table } from "~/ui/table";
+import { isBackfilling } from "./-sources/backfill-section";
 import { ConnectPanel } from "./-sources/connect-panel";
 import { intervalLabel } from "./-sources/labels";
 import { ReconnectDialog, SettingsDialog } from "./-sources/source-dialogs";
@@ -52,6 +53,7 @@ function SourcesPage() {
   const [message, setMessage] = createSignal<string>();
 
   refreshWhile(() => data().accounts.some((source) => source.busy), 2_000);
+  refreshWhile(() => data().accounts.some(isBackfilling), 30_000);
 
   const failure = () => {
     const { error } = search();
@@ -276,8 +278,13 @@ function SourcesPage() {
 const problemOf = ({ status, lastError }: Source) =>
   status === "reauth_required" || (status === "active" && lastError !== undefined);
 
-function caption({ name, providerName, status }: Source) {
-  const parts = [name !== providerName && providerName, status === "disabled" && "已停用"];
+function caption(source: Source) {
+  const { name, providerName, status, history } = source;
+  const parts = [
+    name !== providerName && providerName,
+    status === "disabled" && "已停用",
+    isBackfilling(source) && history.since && `正在补历史，已到 ${formatDate(history.since)}`,
+  ];
   return parts.filter(Boolean).join(" · ");
 }
 

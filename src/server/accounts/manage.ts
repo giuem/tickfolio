@@ -1,7 +1,7 @@
 import { and, count, eq, min, ne, sql, sum } from "drizzle-orm";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts, cashFlows, dailyValues, snapshots } from "../db/schema";
+import { accounts, backfills, cashFlows, dailyValues, snapshots } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "../portfolio/calculate";
 import type { PositionProvider } from "../providers/types";
@@ -49,6 +49,8 @@ export async function listAccounts({ db, findProvider }: ManageDeps, currency: D
     .where(ne(cashFlows.amount, "0"))
     .groupBy(cashFlows.accountId);
 
+  const tasks = await db.select().from(backfills);
+
   return rows.map(({ credentials: _credentials, ...account }) => {
     const provider = findProvider(account.providerId);
     const history = taken.find((row) => row.id === account.id);
@@ -64,6 +66,7 @@ export async function listAccounts({ db, findProvider }: ManageDeps, currency: D
         snapshots: history?.count ?? 0,
         cashFlows: moved.find((row) => row.id === account.id)?.count ?? 0,
       },
+      backfill: tasks.find((row) => row.accountId === account.id),
     };
   });
 }

@@ -13,6 +13,7 @@ import { Dialog } from "~/ui/dialog";
 import { formatDate } from "~/ui/format";
 import { Select } from "~/ui/select";
 import { TextField } from "~/ui/text-field";
+import { BackfillSection } from "./backfill-section";
 import { CredentialFields, FormError, scheduleOptions, WaitHint } from "./connect-panel";
 import { createSubmit } from "./submit";
 
@@ -137,6 +138,9 @@ export function SettingsDialog(props: Props) {
           </div>
         </form>
         <div class="mt-6 grid gap-4 border-t border-line pt-4">
+          <Show when={!isDisabled() && props.provider.historyNote}>
+            {(note) => <BackfillSection source={props.source} note={note()} />}
+          </Show>
           <Show when={!props.source.isManual}>
             <div class="flex items-center justify-between gap-4">
               <p class="text-muted">
