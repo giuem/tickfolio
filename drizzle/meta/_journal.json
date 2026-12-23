@@ -64,6 +64,13 @@
       "when": 1798049758218,
       "tag": "0008_backfills",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798050543854,
+      "tag": "0009_place_values",
+      "breakpoints": true
     }
   ]
 }

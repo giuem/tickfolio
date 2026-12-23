@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { addDays, eachDay } from "../calendar";
-import { fxRates } from "../db/schema";
+import { cashFlows, fxRates } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { InstrumentRef, ProviderPosition } from "../providers/types";
 import { DISPLAY_CURRENCIES, type DisplayCurrency } from "./calculate";
@@ -75,8 +75,12 @@ test("总览、持仓和各分组的合计完全一致", async () => {
       holding(unknown, amount(100)),
       inPool(holding(ether, amount(5)), "Aave V3"),
       inPool(holding(usdc, `-${amount(8000)}`), "Aave V3"),
+      // 同一代币既有存款又有借款。
+      inPool(holding(usdc, amount(1000)), "Aave V3"),
       inPool(holding(ether, amount(2)), "Uniswap V3"),
       inPool(holding(usdc, amount(4000)), "Uniswap V3"),
+      // 中途退出。
+      ...(index < 20 ? [inPool(holding(ether, amount(3)), "Lido")] : []),
     ]);
   }
   for (const [instrument, base] of [
@@ -107,7 +111,7 @@ test("总览、持仓和各分组的合计完全一致", async () => {
     expect(total.gain.toString()).toBe(all.gain);
     expect(total.dayGain.toString()).toBe(all.points.at(-1)!.gain);
     // 用例里确实有清仓的资产和差额，下面的相等才有意义。
-    expect(leftover.cleared.names.toSorted()).toEqual(["ETH", "特斯拉"]);
+    expect(leftover.cleared.names.toSorted()).toEqual(["ETH", "Lido", "特斯拉"]);
     expect(leftover.unassigned.gain.isZero()).toBe(false);
 
     for (const field of ["category", "account"] as const) {
@@ -226,6 +230,97 @@ test("DeFi 仓位合成一行，列出代币和负债，不和钱包里的同一
     "DeFi 13600",
     "现金 500",
   ]);
+});
+
+test("同一代币在钱包里持有、又在 DeFi 仓位里借入时，涨跌分别计算", async () => {
+  const portfolio = await createPortfolio("2026-12-09");
+  const account = await portfolio.connect("钱包");
+  await account.hold(at("2026-12-08"), [
+    holding(ether, "2"),
+    inPool(holding(usdc, "9000"), "Aave V3"),
+    inPool(holding(ether, "-1"), "Aave V3"),
+  ]);
+  await portfolio.setPrices(ether, { "2026-12-08": "3000", "2026-12-09": "3300" });
+  await portfolio.setPrices(usdc, { "2026-12-08": "1" });
+  await account.recompute();
+  expect((await readText(portfolio)).assets).toMatchObject([
+    { name: "ETH", value: "6600", dayGain: "600", dayRate: "0.1", gain: "600" },
+    { name: "Aave V3", value: "5700", dayGain: "-300", dayRate: "-0.05", gain: "-300" },
+  ]);
+});
+
+test("同一个仓位里同一代币的存款和借款不抵消", async () => {
+  const portfolio = await createPortfolio("2026-12-09");
+  const account = await portfolio.connect("钱包");
+  await account.hold(at("2026-12-08"), [
+    inPool(holding(ether, "2"), "Aave V3"),
+    inPool(holding(ether, "-1"), "Aave V3"),
+    inPool(holding(ether, "1"), "Aave V3"),
+    // 普通持仓分布在几个子账户里，正负相抵后什么都不剩。
+    holding(bitcoin, "3"),
+    holding(bitcoin, "-3"),
+  ]);
+  await portfolio.setPrices(ether, { "2026-12-08": "3000", "2026-12-09": "3300" });
+  await account.recompute();
+  const legs = [
+    { symbol: "ETH", value: "9900" },
+    { symbol: "ETH", value: "-3300" },
+  ];
+  expect((await readText(portfolio)).assets).toMatchObject([
+    { name: "Aave V3", value: "6600", legs, dayGain: "600", dayRate: "0.1" },
+  ]);
+});
+
+test("把资产存入 DeFi 仓位不算出入金，gas 费算亏损，仓位的收益从存入时算起", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const account = await portfolio.connect("钱包");
+  await account.hold(at("2026-12-08"), [holding(ether, "3")]);
+  await account.hold(at("2026-12-10"), [
+    holding(ether, "1.999"),
+    inPool(holding(ether, "1"), "Aave V3"),
+  ]);
+  await portfolio.setPrices(ether, {
+    "2026-12-08": "3000",
+    "2026-12-09": "3100",
+    "2026-12-10": "3200",
+  });
+  await account.recompute();
+  const { assets, leftover, total } = await readText(portfolio);
+  expect(assets).toMatchObject([
+    { name: "ETH", value: "6396.8", dayGain: "300", gain: "600" },
+    { name: "Aave V3", value: "3200", dayGain: "0", dayRate: null, gain: "0" },
+  ]);
+  expect(leftover.unassigned.gain).toBe("-3.2");
+  expect(total.gain).toBe("596.8");
+  const flows = await portfolio.db.select().from(cashFlows);
+  expect(flows.map(({ source, amount }) => [source, amount])).toEqual([["initial", "9000"]]);
+});
+
+test("还清借款后收益留在仓位里，退出的仓位用仓位的名称", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const account = await portfolio.connect("钱包");
+  await account.hold(at("2026-12-08"), [
+    holding(bitcoin, "0.1"),
+    // 改过名的用最近的名称。
+    { ...holding(ether, "10"), group: { key: "Aave V3", name: "Aave" } },
+    inPool(holding(bitcoin, "-0.1"), "Aave V3"),
+    inPool(holding(ether, "1"), "Lido"),
+  ]);
+  await account.hold(at("2026-12-10"), [
+    holding(ether, "1"),
+    inPool(holding(ether, "10"), "Aave V3"),
+  ]);
+  await portfolio.setPrices(ether, { "2026-12-08": "3000", "2026-12-09": "3010" });
+  await portfolio.setPrices(bitcoin, { "2026-12-08": "90000", "2026-12-09": "92000" });
+  await account.recompute();
+  const { assets, leftover, movers } = await readText(portfolio);
+  expect(assets).toMatchObject([
+    // ETH 赚 100，借入的 BTC 亏 200。
+    { name: "Aave V3", gain: "-100", legs: [{ symbol: "ETH", value: "30100" }] },
+    { name: "ETH", gain: "0" },
+  ]);
+  expect(leftover.cleared).toMatchObject({ gain: "210", names: ["BTC", "Lido"] });
+  expect(movers).toEqual([]);
 });
 
 test("刚过零点时，等所有账户都算到新的一天才换日期", async () => {

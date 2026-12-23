@@ -12,6 +12,7 @@ import {
   type Amounts,
   type DayState,
   type DerivedFlow,
+  type Place,
 } from "./calculate";
 import { MarketData, type Holding } from "./market-data";
 import { lockAccount } from "./stale";
@@ -22,13 +23,15 @@ export interface RecomputeDeps {
   findProvider: (id: string) => PositionProvider;
 }
 
+type PlacedHolding = Holding & Place;
+
 export interface DayRange {
   from: string;
   /** 不填表示到今天。 */
   to?: string;
 }
 
-/** 每条 daily_values 有 7 个参数，Postgres 一条语句最多 65535 个。 */
+/** 每条 daily_values 有 8 个参数，Postgres 一条语句最多 65535 个。 */
 const BATCH = 5_000;
 
 /** 重算一个账户在一段日期内的每日数据，其他日期不动。 */
@@ -66,7 +69,7 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
     const recorded = hasRecords ? await loadRecords(tx, accountId) : [];
     const ids = new Set(recorded.map((flow) => flow.instrumentId));
     for (const state of [opening, ...states.values()]) {
-      for (const instrumentId of state?.holdings.keys() ?? []) ids.add(instrumentId);
+      for (const { instrumentId } of state?.holdings ?? []) ids.add(instrumentId);
     }
     const market = await MarketData.load(tx, [...ids], addDays(from, -1), today);
     const overrides = await tx
@@ -74,7 +77,7 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
       .from(cashFlows)
       .where(and(eq(cashFlows.accountId, accountId), eq(cashFlows.source, "inferred")));
 
-    const { rows, derived } = calculateDays<Holding>({
+    const { rows, derived } = calculateDays<PlacedHolding>({
       days,
       opening,
       states,
@@ -83,10 +86,11 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
       categories: new Map(overrides.map((row) => [row.day, row.category])),
     });
 
-    const values = rows.flatMap(({ day, instrumentId, ...amounts }) =>
+    const values = rows.flatMap(({ day, instrumentId, groupKey, ...amounts }) =>
       DISPLAY_CURRENCIES.map((currency) => ({
         accountId,
         instrumentId,
+        groupKey,
         date: day,
         currency,
         value: amounts.value[currency].toString(),
@@ -127,24 +131,23 @@ async function loadStates(tx: Transaction, accountId: number, from: string, to: 
     )
     .orderBy(localDay, ...newestFirst);
   const heads = earlier ? [earlier, ...daily] : daily;
-  const stateOf = new Map<number, DayState<Holding>>(
-    heads.map(({ id, takenAt }) => [id, { takenAt, holdings: new Map() }]),
+  const stateOf = new Map<number, DayState<PlacedHolding>>(
+    heads.map(({ id, takenAt }) => [id, { takenAt, holdings: [] }]),
   );
   if (heads.length > 0) {
     const items = await tx
       .select()
       .from(positions)
       .where(inArray(positions.snapshotId, [...stateOf.keys()]));
-    for (const { snapshotId, instrumentId, quantity, amount, amountCurrency } of items) {
-      const { holdings } = stateOf.get(snapshotId)!;
-      const list = holdings.get(instrumentId) ?? [];
-      list.push({
+    for (const item of items) {
+      const { snapshotId, instrumentId, groupKey, quantity, amount, amountCurrency } = item;
+      stateOf.get(snapshotId)!.holdings.push({
         instrumentId,
+        groupKey,
         quantity: quantity === null ? null : new Decimal(quantity),
         amount: amount === null ? null : new Decimal(amount),
         amountCurrency,
       });
-      holdings.set(instrumentId, list);
     }
   }
   return {
@@ -176,8 +179,8 @@ function loadRecords(tx: Transaction, accountId: number) {
  */
 function assignToDays(
   records: Awaited<ReturnType<typeof loadRecords>>,
-  opening: DayState<Holding> | undefined,
-  states: Map<string, DayState<Holding>>,
+  opening: DayState<PlacedHolding> | undefined,
+  states: Map<string, DayState<PlacedHolding>>,
   market: MarketData,
 ) {
   const flows = new Map<string, Amounts>();

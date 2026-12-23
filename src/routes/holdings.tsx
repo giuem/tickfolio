@@ -134,7 +134,7 @@ function leftoverGroup({ total, cleared, unassigned }: Holdings["leftover"]): Gr
   const rows: Leftover[] = [
     {
       key: "cleared",
-      name: "已清仓的资产",
+      name: "已清仓或转走的资产",
       detail:
         names.length > 3
           ? `${names.slice(0, 3).join("、")}等 ${names.length} 项`

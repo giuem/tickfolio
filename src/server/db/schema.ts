@@ -161,7 +161,13 @@ export const positions = pgTable(
     groupName: text(),
   },
   (t) => [
-    unique("positions_identity").on(t.snapshotId, t.instrumentId, t.groupKey).nullsNotDistinct(),
+    // 同一个 DeFi 仓位里，同一代币可以既有存款又有借款，各占一行。
+    uniqueIndex("positions_identity").on(
+      t.snapshotId,
+      t.instrumentId,
+      sql`coalesce(${t.groupKey}, '')`,
+      sql`coalesce(${t.quantity} < 0, false)`,
+    ),
     index("positions_instrument").on(t.instrumentId),
     check("positions_has_value", sql`${t.quantity} is not null or ${t.amount} is not null`),
     check(
@@ -272,7 +278,7 @@ export const cashFlows = pgTable(
 /**
  * 由其他表算出，可以随时重建。
  *
- * 每个资产一行，净流入是数量变化乘当日价格，所以包含账户内部的买卖。
+ * 每个资产一行，在几个 DeFi 仓位里的分别计算。净流入是数量变化乘当日价格，所以包含账户内部的买卖。
  * instrument 为空的一行是账户层面的差额：内部买卖在这里抵消，分红、利息和手续费在这里计入收益。
  * 因此任意一组行相加都满足：期初 + 净入金 + 收益 = 期末。
  */
@@ -284,6 +290,8 @@ export const dailyValues = pgTable(
       .notNull()
       .references(() => accounts.id, { onDelete: "cascade" }),
     instrumentId: ref().references(() => instruments.id, { onDelete: "cascade" }),
+    /** 所在的 DeFi 仓位，普通持仓为空。 */
+    groupKey: text(),
     date: day().notNull(),
     currency: displayCurrency().notNull(),
     value: numeric().notNull(),
@@ -292,7 +300,7 @@ export const dailyValues = pgTable(
   },
   (t) => [
     unique("daily_values_identity")
-      .on(t.accountId, t.instrumentId, t.date, t.currency)
+      .on(t.accountId, t.instrumentId, t.groupKey, t.date, t.currency)
       .nullsNotDistinct(),
     index("daily_values_currency_date").on(t.currency, t.date),
   ],

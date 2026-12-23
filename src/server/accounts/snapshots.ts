@@ -34,12 +34,16 @@ export async function ensureInstruments(tx: Transaction, refs: InstrumentRef[]) 
   return (ref: InstrumentRef) => ids.get(refKey(ref))!;
 }
 
-/** 同一资产分布在多个子账户时合并成一行，数量为零的不保存。 */
+/** 同一资产分布在多个子账户时合并成一行，数量为零的不保存。DeFi 仓位里的存款和借款不能抵消。 */
 function mergePositions(items: ProviderPosition[], idOf: (ref: InstrumentRef) => number) {
   const merged = new Map<string, { instrumentId: number; position: ProviderPosition }>();
   for (const position of items) {
     const instrumentId = idOf(position.instrument);
-    const key = JSON.stringify([instrumentId, position.group?.key]);
+    const isDebt = "quantity" in position && position.quantity.isNegative();
+    const key = JSON.stringify([
+      instrumentId,
+      position.group && { key: position.group.key, isDebt },
+    ]);
     const existing = merged.get(key)?.position;
     merged.set(key, { instrumentId, position: existing ? add(existing, position) : position });
   }
