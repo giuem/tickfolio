@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/solid-router";
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
 import { toggleTheme } from "./theme";
 
 const pages = [
@@ -9,7 +9,7 @@ const pages = [
   { to: "/sources", label: "数据源" },
 ] as const;
 
-export function AppHeader() {
+export function AppHeader(props: { showNav: boolean }) {
   return (
     <header class="border-b border-line">
       <div class="mx-auto flex max-w-[1180px] flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
@@ -23,22 +23,24 @@ export function AppHeader() {
           </svg>
           Tickfolio
         </span>
-        <nav
-          aria-label="主导航"
-          class="order-last flex w-full gap-4 sm:order-none sm:w-auto sm:flex-1"
-        >
-          <For each={pages}>
-            {(page) => (
-              <Link
-                to={page.to}
-                activeOptions={{ exact: page.to === "/" }}
-                class="border-b-2 border-transparent py-1.5 text-muted hover:text-text aria-[current=page]:border-text aria-[current=page]:font-semibold aria-[current=page]:text-text"
-              >
-                {page.label}
-              </Link>
-            )}
-          </For>
-        </nav>
+        <Show when={props.showNav}>
+          <nav
+            aria-label="主导航"
+            class="order-last flex w-full gap-4 sm:order-none sm:w-auto sm:flex-1"
+          >
+            <For each={pages}>
+              {(page) => (
+                <Link
+                  to={page.to}
+                  activeOptions={{ exact: page.to === "/" }}
+                  class="border-b-2 border-transparent py-1.5 text-muted hover:text-text aria-[current=page]:border-text aria-[current=page]:font-semibold aria-[current=page]:text-text"
+                >
+                  {page.label}
+                </Link>
+              )}
+            </For>
+          </nav>
+        </Show>
         <button
           type="button"
           aria-label="切换深浅色"

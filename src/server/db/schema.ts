@@ -10,6 +10,7 @@ import {
   pgEnum,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -222,3 +223,19 @@ export const dailyValues = pgTable(
     index("daily_values_currency_date").on(t.currency, t.date),
   ],
 );
+
+/** 只有一个用户，所以最多一行。 */
+export const owner = pgTable(
+  "owner",
+  {
+    id: smallint().primaryKey().default(1),
+    passwordHash: text().notNull(),
+  },
+  (t) => [check("owner_single_row", sql`${t.id} = 1`)],
+);
+
+export const sessions = pgTable("sessions", {
+  /** Cookie 里令牌的 SHA-256。数据库泄露时不能直接拿来登录。 */
+  tokenHash: text().primaryKey(),
+  expiresAt: moment().notNull(),
+});

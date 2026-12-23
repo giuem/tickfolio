@@ -12,6 +12,9 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CashFlowsRouteImport } from './routes/cash-flows'
 import { Route as HoldingsRouteImport } from './routes/holdings'
+import { Route as LoginRouteImport } from './routes/login'
+import { Route as LogoutRouteImport } from './routes/logout'
+import { Route as SetupRouteImport } from './routes/setup'
 import { Route as SourcesRouteImport } from './routes/sources'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 
@@ -30,6 +33,21 @@ const HoldingsRoute = HoldingsRouteImport.update({
   path: '/holdings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LogoutRoute = LogoutRouteImport.update({
+  id: '/logout',
+  path: '/logout',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SetupRoute = SetupRouteImport.update({
+  id: '/setup',
+  path: '/setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SourcesRoute = SourcesRouteImport.update({
   id: '/sources',
   path: '/sources',
@@ -45,6 +63,9 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
   '/holdings': typeof HoldingsRoute
+  '/login': typeof LoginRoute
+  '/logout': typeof LogoutRoute
+  '/setup': typeof SetupRoute
   '/sources': typeof SourcesRoute
   '/api/health': typeof ApiHealthRoute
 }
@@ -52,6 +73,9 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
   '/holdings': typeof HoldingsRoute
+  '/login': typeof LoginRoute
+  '/logout': typeof LogoutRoute
+  '/setup': typeof SetupRoute
   '/sources': typeof SourcesRoute
   '/api/health': typeof ApiHealthRoute
 }
@@ -60,22 +84,52 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
   '/holdings': typeof HoldingsRoute
+  '/login': typeof LoginRoute
+  '/logout': typeof LogoutRoute
+  '/setup': typeof SetupRoute
   '/sources': typeof SourcesRoute
   '/api/health': typeof ApiHealthRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/cash-flows' | '/holdings' | '/sources' | '/api/health'
+  fullPaths:
+    | '/'
+    | '/cash-flows'
+    | '/holdings'
+    | '/login'
+    | '/logout'
+    | '/setup'
+    | '/sources'
+    | '/api/health'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/cash-flows' | '/holdings' | '/sources' | '/api/health'
+  to:
+    | '/'
+    | '/cash-flows'
+    | '/holdings'
+    | '/login'
+    | '/logout'
+    | '/setup'
+    | '/sources'
+    | '/api/health'
   id:
-    '__root__' | '/' | '/cash-flows' | '/holdings' | '/sources' | '/api/health'
+    | '__root__'
+    | '/'
+    | '/cash-flows'
+    | '/holdings'
+    | '/login'
+    | '/logout'
+    | '/setup'
+    | '/sources'
+    | '/api/health'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CashFlowsRoute: typeof CashFlowsRoute
   HoldingsRoute: typeof HoldingsRoute
+  LoginRoute: typeof LoginRoute
+  LogoutRoute: typeof LogoutRoute
+  SetupRoute: typeof SetupRoute
   SourcesRoute: typeof SourcesRoute
   ApiHealthRoute: typeof ApiHealthRoute
 }
@@ -103,6 +157,27 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof HoldingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/logout': {
+      id: '/logout'
+      path: '/logout'
+      fullPath: '/logout'
+      preLoaderRoute: typeof LogoutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/setup': {
+      id: '/setup'
+      path: '/setup'
+      fullPath: '/setup'
+      preLoaderRoute: typeof SetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/sources': {
       id: '/sources'
       path: '/sources'
@@ -124,6 +199,9 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CashFlowsRoute: CashFlowsRoute,
   HoldingsRoute: HoldingsRoute,
+  LoginRoute: LoginRoute,
+  LogoutRoute: LogoutRoute,
+  SetupRoute: SetupRoute,
   SourcesRoute: SourcesRoute,
   ApiHealthRoute: ApiHealthRoute,
 }
@@ -132,10 +210,11 @@ export const routeTree = rootRouteImport
   ._addFileTypes<FileRouteTypes>()
 
 import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/solid-start'
+import type { startInstance } from './start.ts'
 declare module '@tanstack/solid-start' {
   interface Register {
     ssr: true
     router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
   }
 }

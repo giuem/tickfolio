@@ -1,4 +1,4 @@
-import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/solid-router";
+import { HeadContent, Outlet, Scripts, createRootRoute, useLocation } from "@tanstack/solid-router";
 import { HydrationScript } from "@solidjs/web";
 import { Loading } from "solid-js";
 import appCss from "~/styles/app.css?url";
@@ -19,6 +19,7 @@ export const Route = createRootRoute({
 });
 
 function RootDocument() {
+  const location = useLocation();
   return (
     <html lang="zh-CN">
       <head>
@@ -27,7 +28,7 @@ function RootDocument() {
         <HeadContent />
       </head>
       <body>
-        <AppHeader />
+        <AppHeader showNav={!["/login", "/setup"].includes(location().pathname)} />
         <main class="mx-auto max-w-[1180px] p-4 sm:p-6">
           <Loading>
             <Outlet />

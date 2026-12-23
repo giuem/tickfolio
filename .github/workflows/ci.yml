@@ -68,7 +68,9 @@ jobs:
         run: |
           docker compose up --detach --no-build --wait --wait-timeout 90
           curl --fail --silent --show-error http://127.0.0.1:3000/api/health
-          curl --fail --silent --show-error http://127.0.0.1:3000/ | grep --quiet Tickfolio
+          curl --fail --silent --show-error --location http://127.0.0.1:3000/ | grep --quiet Tickfolio
+      - name: 未登录时不能访问页面和接口
+        run: ./scripts/check-login.sh http://127.0.0.1:3000
       - name: 重启后迁移不报错
         run: |
           docker compose restart app

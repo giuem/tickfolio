@@ -9,8 +9,8 @@ services:
     environment:
       DATABASE_URL: postgres://tickfolio:${POSTGRES_PASSWORD:?请在 .env 中设置}@db:5432/tickfolio
     ports:
-      # 登录功能完成前只监听本机。
-      - "127.0.0.1:3000:3000"
+      # 默认只监听本机。先在本机设置密码，再改成对外的地址。
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3000}:3000"
 
   db:
     image: postgres:18-trixie
