@@ -18,12 +18,13 @@ test("数字原样保留，不丢精度", () => {
 test("限流时使用平台要求的等待时间", async () => {
   const at = new Date(Date.now() + 3_600_000);
   const cases = [
-    { header: "120", expected: Date.now() + 120_000 },
-    { header: at.toUTCString(), expected: at.getTime() },
+    { status: 429, header: "120", expected: Date.now() + 120_000 },
+    { status: 429, header: at.toUTCString(), expected: at.getTime() },
+    { status: 418, header: "120", expected: Date.now() + 120_000 },
   ];
-  for (const { header, expected } of cases) {
+  for (const { status, header, expected } of cases) {
     const { fetch } = replay({
-      "GET api.example/x": { status: 429, headers: { "retry-after": header }, body: "" },
+      "GET api.example/x": { status, headers: { "retry-after": header }, body: "" },
     });
     const error = await requestJson({ fetch }, "https://api.example/x").catch((e: unknown) => e);
     expect(error).toBeInstanceOf(RateLimitedError);

@@ -15,12 +15,14 @@ const REJECTIONS: Record<string, Rejection> = {
   "4": "region",
   "5": "clock",
   "6": "rate",
+  "7": "access",
 };
 
 /** 平台时间比本机快一小时，时间戳相差超过 30 秒就拒绝。 */
 function createExchange(reply: () => Response = () => Response.json({ code: "0" })) {
   const serverNow = () => Date.now() + 3_600_000;
   const calls = { requests: 0, serverTime: 0 };
+  const methods: (string | undefined)[] = [];
   const exchange: Exchange<string> = {
     name: "示例",
     interval: 200,
@@ -37,12 +39,24 @@ function createExchange(reply: () => Response = () => Response.json({ code: "0" 
   };
   const strict = async (_input: unknown, init?: RequestInit) => {
     calls.requests += 1;
+    methods.push(init?.method);
     const sent = Number(new Headers(init?.headers).get("timestamp"));
     if (Math.abs(sent - serverNow()) > 30_000) return Response.json({ code: "5" });
     return reply();
   };
-  return { calls, get: createClient(exchange, createContext("secret", strict as typeof fetch)) };
+  return {
+    calls,
+    methods,
+    get: createClient(exchange, createContext("secret", strict as typeof fetch)),
+  };
 }
+
+test("可以用 POST 发送，校准时间后重发也不变", async () => {
+  const { get, methods } = createExchange();
+  await get(url, 0, "POST");
+  await get(url);
+  expect(methods).toEqual(["POST", "POST", "GET"]);
+});
 
 const failure = (reply: () => Response) =>
   createExchange(reply)
@@ -74,6 +88,7 @@ test("各类拒绝转成对应的错误", async () => {
     { code: "3", type: TemporaryError, text: "白名单" },
     { code: "4", type: TemporaryError, text: "地区" },
     { code: "6", type: RateLimitedError, text: "过于频繁" },
+    { code: "7", type: CredentialsError, text: "没有这个账户的读取权限（/balance）" },
   ];
   for (const { code, type, text } of cases) {
     const error = await failure(() => Response.json({ code }, { status: 401 }));

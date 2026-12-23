@@ -36,7 +36,8 @@ export async function requestText(ctx: HttpContext, url: URL | string, init: Req
     // 错误信息只写域名。有的平台把令牌放在查询参数里。
     throw new TemporaryError(`连不上 ${hostname}。`, { cause: error });
   }
-  if (response.status === 429) {
+  // 币安在限流后继续请求时返回 418，表示 IP 被临时封禁。
+  if (response.status === 429 || response.status === 418) {
     throw new RateLimitedError(`${hostname} 请求过于频繁。`, readRetryAfter(response));
   }
   if (response.status >= 500) {

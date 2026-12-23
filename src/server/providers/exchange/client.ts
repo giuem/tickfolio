@@ -7,9 +7,10 @@ import type { Context } from "../types";
 /**
  * 请求被拒绝的原因。
  * key：凭证不对或已失效。permission：没有读取权限。ip：不在 key 的 IP 白名单里。
+ * access：以上三种之一，平台没有说明是哪一种。
  * region：平台不服务这个地区。clock：时间戳偏差过大。rate：限流。
  */
-export type Rejection = "key" | "permission" | "ip" | "region" | "clock" | "rate";
+export type Rejection = "key" | "permission" | "ip" | "access" | "region" | "clock" | "rate";
 
 type PlatformError = { code: string; message: string };
 
@@ -42,6 +43,12 @@ class ClockError extends TemporaryError {}
 
 const RATE_LIMIT_PAUSE = 60_000;
 
+/** 平台在错误信息里写出了它看到的 IP 时，一起告诉用户。 */
+function serverIp(message: string) {
+  const ip = message.split(/[^\w.:]+/).find((word) => isIP(word));
+  return ip ? `这台服务器的 IP（${ip}）` : "这台服务器的 IP ";
+}
+
 function toError(
   name: string,
   endpoint: string,
@@ -57,12 +64,17 @@ function toError(
       );
     case "permission":
       return new CredentialsError(`${name} 的 API key 没有读取权限（${endpoint}）。`, options);
+    case "access":
+      return new CredentialsError(
+        `${name} 拒绝了这组 API key。可能已经删除或过期，没有这个账户的读取权限（${endpoint}），或者${serverIp(message)}不在白名单里。`,
+        options,
+      );
     // 下面两种不用更换 key，处理好以后会自动恢复，所以不算凭证失效。
-    case "ip": {
-      const ip = message.split(/[^\w.:]+/).find((word) => isIP(word));
-      const server = ip ? `这台服务器的 IP（${ip}）` : "这台服务器的 IP";
-      return new TemporaryError(`${server}不在 ${name} API key 的白名单里，请先加入。`, options);
-    }
+    case "ip":
+      return new TemporaryError(
+        `${serverIp(message)}不在 ${name} API key 的白名单里，请先加入。`,
+        options,
+      );
     case "region":
       return new TemporaryError(
         `${name} 拒绝了访问，它不向这台服务器或账户所在的地区提供服务（${endpoint}）。`,
@@ -78,7 +90,7 @@ function toError(
   }
 }
 
-/** 返回发送签名 GET 请求的函数。每次更新新建一个，间隔和时间偏差只在这次更新内有效。 */
+/** 返回发送签名请求的函数。每次更新新建一个，间隔和时间偏差只在这次更新内有效。 */
 export function createClient<C>(exchange: Exchange<C>, ctx: Context<C>) {
   const { name } = exchange;
   const readyAt = new Map<string, number>();
@@ -110,23 +122,30 @@ export function createClient<C>(exchange: Exchange<C>, ctx: Context<C>) {
     });
   }
 
-  async function send(url: URL, interval: number) {
+  async function send(url: URL, interval: number, method: "GET" | "POST") {
     await waitTurn(url.origin + url.pathname, interval);
     const now = new Date(Date.now() + ((await clockOffset) ?? 0));
     const signed = new URL(url);
     const headers = exchange.sign(signed, now, ctx.credentials);
-    const { status, text } = await requestText(ctx, signed, { headers });
+    const { status, text } = await requestText(ctx, signed, { method, headers });
     return readBody(status, text, url.pathname);
   }
 
-  /** interval 用于比平台默认限流更严的接口。 */
-  return async (url: URL, interval = exchange.interval): Promise<unknown> => {
+  /**
+   * interval 用于比平台默认限流更严的接口。
+   * 有的平台查询余额也用 POST，参数仍然放在 url 里。
+   */
+  return async (
+    url: URL,
+    interval = exchange.interval,
+    method: "GET" | "POST" = "GET",
+  ): Promise<unknown> => {
     try {
-      return await send(url, interval);
+      return await send(url, interval, method);
     } catch (error) {
       if (!(error instanceof ClockError)) throw error;
       clockOffset ??= exchange.serverTime(ctx).then((time) => time - Date.now());
-      return send(url, interval);
+      return send(url, interval, method);
     }
   };
 }
