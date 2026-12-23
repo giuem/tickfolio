@@ -1,0 +1,54 @@
+/* 全站唯一的设计变量来源。Tailwind、组件和图表都从这里取值。 */
+:root {
+  color-scheme: light;
+  --surface: #f4f6f8;
+  --raised: #ffffff;
+  --sunken: #e9edf1;
+  --text: #14202b;
+  --muted: #576674;
+  --line: #d8dfe5;
+  --line-strong: #aab6c0;
+  --accent: #2f55d4;
+  --on-accent: #ffffff;
+  --accent-soft: #e3e9fb;
+  --gain: #0b7a53;
+  --gain-soft: #0b7a5324;
+  --loss: #c23a31;
+  --loss-soft: #c23a3124;
+  --warn: #8a5a00;
+  --warn-soft: #f7ecd3;
+  --series-1: #23446f;
+  --series-2: #2a8fa8;
+  --series-3: #7a5ac8;
+  --series-4: #b08428;
+  --series-5: #a04f8c;
+  --series-6: #71889e;
+  --series-7: #a3b0bb;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #10161c;
+  --raised: #18212a;
+  --sunken: #0b1015;
+  --text: #e7edf2;
+  --muted: #94a3b0;
+  --line: #28343f;
+  --line-strong: #4b5b69;
+  --accent: #8aa4ff;
+  --on-accent: #0f1830;
+  --accent-soft: #222e52;
+  --gain: #41c995;
+  --gain-soft: #41c99526;
+  --loss: #ff7d72;
+  --loss-soft: #ff7d7226;
+  --warn: #e8b557;
+  --warn-soft: #352b17;
+  --series-1: #a9c0e2;
+  --series-2: #5cbcd3;
+  --series-3: #ab91ee;
+  --series-4: #d6ac52;
+  --series-5: #d285bf;
+  --series-6: #7d92a6;
+  --series-7: #5d6c79;
+}

@@ -1,0 +1,31 @@
+services:
+  app:
+    build: .
+    image: tickfolio
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://tickfolio:${POSTGRES_PASSWORD:?请在 .env 中设置}@db:5432/tickfolio
+    ports:
+      # 登录功能完成前只监听本机。
+      - "127.0.0.1:3000:3000"
+
+  db:
+    image: postgres:18-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tickfolio
+      POSTGRES_DB: tickfolio
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置}
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tickfolio"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  db:

@@ -1,0 +1,20 @@
+import solid from "@solidjs/vite-plugin";
+import tailwindcss from "@tailwindcss/vite";
+import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
+import { nitro } from "nitro/vite";
+import { defineConfig } from "vite-plus";
+
+const isTest = process.env.VITEST === "true";
+
+export default defineConfig({
+  fmt: { ignorePatterns: ["src/routeTree.gen.ts", "pnpm-lock.yaml"] },
+  lint: {
+    ignorePatterns: ["src/routeTree.gen.ts"],
+    options: { typeAware: true, typeCheck: true },
+  },
+  resolve: { tsconfigPaths: true },
+  plugins: isTest
+    ? [solid({ ssr: true })]
+    : [tailwindcss(), nitro(), tanstackStart(), solid({ ssr: true })],
+  test: { environment: "node", include: ["src/**/*.test.ts"] },
+});
