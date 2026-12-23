@@ -73,3 +73,10 @@ export function formatMoment(at: string, now: string) {
   const sameYear = date.slice(0, 4) === toBeijing(current).slice(0, 4);
   return sameYear ? formatDate(date).slice(7) : formatDate(date);
 }
+
+/** 数量和单价。最多保留 8 位小数，去掉末尾的零。 */
+export function formatNumber(value: string) {
+  const [whole = "", fraction] = new Decimal(value).toDecimalPlaces(8).toFixed().split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+$)/g, ",");
+  return fraction ? `${grouped}.${fraction}` : grouped;
+}

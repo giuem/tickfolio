@@ -5,7 +5,9 @@ export function TextField(
   props: FormFieldProps & {
     value: string;
     onChange: (value: string) => void;
-    type?: "text" | "password";
+    type?: "text" | "password" | "date";
+    /** 最晚的日期，格式 YYYY-MM-DD。 */
+    max?: string;
     /** 数量、金额用 decimal，手机会弹出数字键盘。 */
     inputmode?: "decimal";
     placeholder?: string;
@@ -24,6 +26,7 @@ export function TextField(
     >
       <Input
         type={props.type ?? "text"}
+        max={props.max}
         inputmode={props.inputmode}
         value={props.value}
         onValueChange={(value) => props.onChange(value)}

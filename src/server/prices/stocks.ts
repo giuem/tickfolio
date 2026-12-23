@@ -16,7 +16,11 @@ const yahooChart = z.object({
     result: z
       .array(
         z.object({
-          meta: z.object({ currency: z.string() }),
+          meta: z.object({
+            currency: z.string(),
+            regularMarketPrice: decimalString.optional(),
+            regularMarketTime: seconds.optional(),
+          }),
           timestamp: z.array(seconds).default([]),
           events: z
             .object({
@@ -73,8 +77,12 @@ export const yahoo: PriceSource = {
       ratio: numerator.div(denominator),
     }));
     const closes = result.indicators.quote[0]?.close ?? [];
+    const { regularMarketPrice, regularMarketTime } = result.meta;
+    const lastSession = regularMarketTime && sessionDate(market, regularMarketTime);
     const bars = result.timestamp.flatMap((opened, index) => {
-      const close = closes[index];
+      // A 股收盘后的几个小时里，当天的收盘价是空的，只有这里的最新价。
+      const isLast = sessionDate(market, opened) === lastSession;
+      const close = closes[index] ?? (isLast ? regularMarketPrice : undefined);
       if (!close) return [];
       // Yahoo 的收盘价按后来的拆股调整过，而且是单精度浮点数，这里还原成当天的原始价。
       const factor = splits

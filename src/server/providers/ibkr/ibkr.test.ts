@@ -72,7 +72,7 @@ describeProvider(ibkr, {
     "stock:VWRA": "30",
     "option:AAPL270115C00250000": "200",
     "option:AAPL270115P00200000": "-100",
-    "stock:T 4 1/8 11/15/32": "10000",
+    "other:T 4 1/8 11/15/32": "10000",
   },
   credentialsRejected: { body: failed("1012") },
   rateLimited: { body: failed("1018") },
@@ -128,7 +128,7 @@ describe("持仓", () => {
       ["stock", "LSEETF", "VWRA", "USD", "131.52"],
       ["option", "US", "AAPL270115C00250000", "USD", "9.8"],
       ["option", "US", "AAPL270115P00200000", "USD", "3.25"],
-      ["stock", "BOND", "T 4 1/8 11/15/32", "USD", "0.985"],
+      ["other", "BOND", "T 4 1/8 11/15/32", "USD", "0.985"],
       ["cash", undefined, "USD", "USD", undefined],
       ["cash", undefined, "USD", "USD", undefined],
     ]);
@@ -404,7 +404,7 @@ test("隔着节假日才更新，入金那天也没有假盈亏，总额核对�
     { date: "2026-12-01", currency: "CNY", perUsd: "7", source: "test" },
     { date: "2026-12-01", currency: "HKD", perUsd: "7.8", source: "test" },
   ]);
-  await engine.settleAccount(id, new Date());
+  await engine.settleAccount(id);
 
   // 25 日休市，26 日才取到 24 日的报表。此前每天的数据已经算到 26 日，行情涨了 10%。
   vi.setSystemTime(new Date("2026-12-26T06:00:00Z"));
@@ -414,9 +414,8 @@ test("隔着节假日才更新，入金那天也没有假盈亏，总额核对�
     .where(eq(prices.isLatest, true));
   await engine.refreshPrices();
   addDeposit();
-  const startedAt = new Date();
   expect(await sync()).toBeUndefined();
-  await engine.settleAccount(id, startedAt);
+  await engine.settleAccount(id);
 
   const rows = await db
     .select({

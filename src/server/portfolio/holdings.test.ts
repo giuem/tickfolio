@@ -20,9 +20,8 @@ const usdc = coin("USDC");
 const unknown = coin("MYSTERY");
 const hkd: InstrumentRef = { kind: "cash", symbol: "HKD", name: "港元现金", currency: "HKD" };
 const wealth: InstrumentRef = {
-  kind: "fund",
-  market: "CUSTOM",
-  symbol: "internal-1",
+  kind: "other",
+  symbol: "银行理财",
   name: "银行理财",
   currency: "CNY",
 };
@@ -184,11 +183,11 @@ test("说明没有价格、沿用旧价格和只填了金额的资产", async ()
   const { assets } = await readText(portfolio);
   const notes = assets.map(({ name, symbol, value, note }) => [name, symbol, value, note]);
   expect(notes).toEqual([
-    ["BTC", "BTC", "90000", { kind: "old", day: "2026-12-12" }],
+    ["BTC", null, "90000", { kind: "old", day: "2026-12-12" }],
     ["银行理财", null, "1000", { kind: "amount_only" }],
     ["特斯拉", "TSLA", "300", { kind: "old", day: "2026-12-10" }],
     ["苹果", "AAPL", "200", null],
-    ["MYSTERY", "MYSTERY", "0", { kind: "missing" }],
+    ["MYSTERY", null, "0", { kind: "missing" }],
   ]);
 });
 

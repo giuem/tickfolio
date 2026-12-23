@@ -60,6 +60,8 @@ export interface Field {
   /** 不回显的输入框。 */
   secret?: boolean;
   placeholder?: string;
+  /** 可以不填。 */
+  optional?: boolean;
 }
 
 export type Auth<C> =

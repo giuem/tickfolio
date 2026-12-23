@@ -15,10 +15,11 @@ import { Route as HoldingsRouteImport } from './routes/holdings'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogoutRouteImport } from './routes/logout'
 import { Route as SetupRouteImport } from './routes/setup'
-import { Route as SourcesRouteImport } from './routes/sources'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as DevUiRouteImport } from './routes/dev.ui'
 import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
+import { Route as SourcesIndexRouteImport } from './routes/sources.index'
+import { Route as SourcesAccountIdRouteImport } from './routes/sources.$accountId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -50,11 +51,6 @@ const SetupRoute = SetupRouteImport.update({
   path: '/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SourcesRoute = SourcesRouteImport.update({
-  id: '/sources',
-  path: '/sources',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
@@ -70,6 +66,16 @@ const OauthCallbackRoute = OauthCallbackRouteImport.update({
   path: '/oauth/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SourcesIndexRoute = SourcesIndexRouteImport.update({
+  id: '/sources/',
+  path: '/sources/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SourcesAccountIdRoute = SourcesAccountIdRouteImport.update({
+  id: '/sources/$accountId',
+  path: '/sources/$accountId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -78,10 +84,11 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
-  '/sources': typeof SourcesRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/sources/': typeof SourcesIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -90,10 +97,11 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
-  '/sources': typeof SourcesRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/sources': typeof SourcesIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -103,10 +111,11 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
-  '/sources': typeof SourcesRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/sources/': typeof SourcesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -117,10 +126,11 @@ export interface FileRouteTypes {
     | '/login'
     | '/logout'
     | '/setup'
-    | '/sources'
     | '/api/health'
     | '/dev/ui'
     | '/oauth/callback'
+    | '/sources/$accountId'
+    | '/sources/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -129,10 +139,11 @@ export interface FileRouteTypes {
     | '/login'
     | '/logout'
     | '/setup'
-    | '/sources'
     | '/api/health'
     | '/dev/ui'
     | '/oauth/callback'
+    | '/sources/$accountId'
+    | '/sources'
   id:
     | '__root__'
     | '/'
@@ -141,10 +152,11 @@ export interface FileRouteTypes {
     | '/login'
     | '/logout'
     | '/setup'
-    | '/sources'
     | '/api/health'
     | '/dev/ui'
     | '/oauth/callback'
+    | '/sources/$accountId'
+    | '/sources/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -154,10 +166,11 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   LogoutRoute: typeof LogoutRoute
   SetupRoute: typeof SetupRoute
-  SourcesRoute: typeof SourcesRoute
   ApiHealthRoute: typeof ApiHealthRoute
   DevUiRoute: typeof DevUiRoute
   OauthCallbackRoute: typeof OauthCallbackRoute
+  SourcesAccountIdRoute: typeof SourcesAccountIdRoute
+  SourcesIndexRoute: typeof SourcesIndexRoute
 }
 
 declare module '@tanstack/solid-router' {
@@ -204,13 +217,6 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof SetupRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/sources': {
-      id: '/sources'
-      path: '/sources'
-      fullPath: '/sources'
-      preLoaderRoute: typeof SourcesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/api/health': {
       id: '/api/health'
       path: '/api/health'
@@ -232,6 +238,20 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof OauthCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sources/': {
+      id: '/sources/'
+      path: '/sources'
+      fullPath: '/sources/'
+      preLoaderRoute: typeof SourcesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sources/$accountId': {
+      id: '/sources/$accountId'
+      path: '/sources/$accountId'
+      fullPath: '/sources/$accountId'
+      preLoaderRoute: typeof SourcesAccountIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -242,10 +262,11 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   LogoutRoute: LogoutRoute,
   SetupRoute: SetupRoute,
-  SourcesRoute: SourcesRoute,
   ApiHealthRoute: ApiHealthRoute,
   DevUiRoute: DevUiRoute,
   OauthCallbackRoute: OauthCallbackRoute,
+  SourcesAccountIdRoute: SourcesAccountIdRoute,
+  SourcesIndexRoute: SourcesIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

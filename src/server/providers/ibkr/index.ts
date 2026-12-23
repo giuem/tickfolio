@@ -55,7 +55,7 @@ export const ibkr: PositionProvider<Credentials> = {
     fields: [
       { name: "token", label: "Flex Token", secret: true },
       { name: "queryId", label: "Query ID" },
-      { name: "expiresOn", label: "Token 到期日", placeholder: "选填，例如 2027-12-31" },
+      { name: "expiresOn", label: "Token 到期日", placeholder: "例如 2027-12-31", optional: true },
     ],
   },
   help,

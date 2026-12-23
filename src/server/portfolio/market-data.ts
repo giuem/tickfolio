@@ -3,6 +3,7 @@ import type { Transaction } from "../accounts/snapshots";
 import { fxRates, instruments, prices, splits } from "../db/schema";
 import { Decimal } from "../decimal";
 import { mapAmounts, type Amounts } from "./calculate";
+import { adjustForSplits, type Split } from "./splits";
 
 interface Quote {
   price: Decimal;
@@ -61,7 +62,7 @@ export class MarketData {
     private readonly closes: Map<number, Series<Quote>>,
     private readonly latest: Map<number, Quote>,
     private readonly rates: Map<string, Series<Decimal>>,
-    private readonly splits: Map<number, { effectiveAt: Date; ratio: Decimal }[]>,
+    private readonly splits: Map<number, Split[]>,
   ) {}
 
   static async load(tx: Transaction, ids: number[], from: string, today: string) {
@@ -105,7 +106,7 @@ export class MarketData {
       currency: row.currency,
       asOf: row.asOf,
     });
-    const splitsOf = new Map<number, { effectiveAt: Date; ratio: Decimal }[]>();
+    const splitsOf = new Map<number, Split[]>();
     for (const { instrumentId, effectiveAt, ratio } of splitRows) {
       const list = splitsOf.get(instrumentId) ?? [];
       list.push({ effectiveAt, ratio: new Decimal(ratio) });
@@ -164,16 +165,12 @@ export class MarketData {
     if (cash) return this.convert(quantity, cash, day);
     const quote = this.quote(instrumentId, day);
     if (!quote) return undefined;
-    const adjusted = this.#adjustForSplits(instrumentId, quantity, takenAt, quote.asOf);
+    const adjusted = this.quantityAt(instrumentId, quantity, takenAt, quote.asOf);
     return this.convert(adjusted.times(quote.price), quote.currency, day);
   }
 
-  #adjustForSplits(instrumentId: number, quantity: Decimal, from: Date, to: Date) {
-    let adjusted = quantity;
-    for (const { effectiveAt, ratio } of this.splits.get(instrumentId) ?? []) {
-      if (from < effectiveAt && effectiveAt <= to) adjusted = adjusted.times(ratio);
-      if (to < effectiveAt && effectiveAt <= from) adjusted = adjusted.div(ratio);
-    }
-    return adjusted;
+  /** from 时刻的数量，经过拆股后在 to 时刻是多少。 */
+  quantityAt(instrumentId: number, quantity: Decimal, from: Date, to: Date) {
+    return adjustForSplits(quantity, this.splits.get(instrumentId) ?? [], from, to);
   }
 }

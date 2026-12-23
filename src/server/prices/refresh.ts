@@ -1,7 +1,15 @@
 import { and, eq, inArray, isNull, lte, min, or, sql } from "drizzle-orm";
 import { addDays, toDay } from "../calendar";
 import type { Database } from "../db/client";
-import { fxRates, instruments, positions, prices, snapshots, splits } from "../db/schema";
+import {
+  cashFlows,
+  fxRates,
+  instruments,
+  positions,
+  prices,
+  snapshots,
+  splits,
+} from "../db/schema";
 import { TemporaryError } from "../providers/errors";
 import { fxSourceGroups } from "./fx";
 import { isMarket, nextCryptoCheck, nextFundCheck, nextStockCheck } from "./sessions";
@@ -18,7 +26,7 @@ export interface PriceDeps {
 /** 重新取最近几天，补上遗漏的交易日和被更正的价格。 */
 const OVERLAP_DAYS = 7;
 /** 往前多取几天，保证最早那天遇到长假也有价格可用。 */
-const LEAD_DAYS = 14;
+export const LEAD_DAYS = 14;
 const RETRY_AFTER = 5 * 60_000;
 const CONCURRENCY = 4;
 
@@ -36,14 +44,19 @@ const heldInstruments = sql`(
   )
 )`;
 
-/** 这个资产最早需要从哪天开始的价格。 */
+/** 这个资产最早需要从哪天开始的价格。充值后马上卖掉的资产只出现在出入金里。 */
 async function firstDayNeeded(db: Database, instrumentId: number, now: Date) {
-  const [row] = await db
+  const [held] = await db
     .select({ first: min(snapshots.takenAt) })
     .from(positions)
     .innerJoin(snapshots, eq(snapshots.id, positions.snapshotId))
     .where(eq(positions.instrumentId, instrumentId));
-  return addDays(toDay(row?.first ?? now), -LEAD_DAYS);
+  const [moved] = await db
+    .select({ first: min(cashFlows.occurredAt) })
+    .from(cashFlows)
+    .where(eq(cashFlows.instrumentId, instrumentId));
+  const moments = [now, held?.first, moved?.first].filter((moment) => moment != null);
+  return addDays(toDay(moments.reduce((a, b) => (a < b ? a : b))), -LEAD_DAYS);
 }
 
 async function saveHistory(
@@ -148,7 +161,7 @@ export async function refreshInstrument(deps: PriceDeps, instrument: InstrumentR
   }
 }
 
-/** 更新到时间的持有资产。返回有变化的资产和各自最早变化的日期。 */
+/** 更新到时间的资产。返回有变化的资产和各自最早变化的日期。 */
 export async function refreshDuePrices(deps: PriceDeps, only?: number[]) {
   const candidates = await deps.db
     .select()
@@ -157,7 +170,8 @@ export async function refreshDuePrices(deps: PriceDeps, only?: number[]) {
       only
         ? inArray(instruments.id, only)
         : and(
-            sql`${instruments.id} in ${heldInstruments}`,
+            // 已经清仓的资产不再更新，但至少要取到一次历史价格。
+            or(sql`${instruments.id} in ${heldInstruments}`, isNull(instruments.pricesSince)),
             or(isNull(instruments.nextPriceAt), lte(instruments.nextPriceAt, new Date())),
           ),
     );

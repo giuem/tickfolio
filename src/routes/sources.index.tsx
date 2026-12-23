@@ -1,0 +1,288 @@
+import { Link, createFileRoute, useNavigate, useRouter } from "@tanstack/solid-router";
+import { For, Show, createSignal } from "solid-js";
+import { z } from "zod";
+import {
+  type Source,
+  loadSources,
+  reconnectSource,
+  syncAllSources,
+  syncSource,
+} from "~/server/accounts/functions";
+import { Button } from "~/ui/button";
+import { DisplayScope } from "~/ui/display";
+import { formatMoment } from "~/ui/format";
+import { Money } from "~/ui/money";
+import { Notice } from "~/ui/notice";
+import { type Column, Table } from "~/ui/table";
+import { ConnectPanel } from "./-sources/connect-panel";
+import { intervalLabel } from "./-sources/labels";
+import { ReconnectDialog, SettingsDialog } from "./-sources/source-dialogs";
+import { refreshWhile } from "./-sources/submit";
+
+/** 平台授权完成后带着结果跳回这里。 */
+const oauthErrors = {
+  denied: "你没有同意授权，数据源没有连接。",
+  expired: "这次授权已经过期，请重新连接。",
+  credentials: "平台没有接受这次授权，请重新连接，并勾选账户的读取权限。",
+  rate_limited: "平台请求过于频繁，请过几分钟再连接。",
+  temporary: "平台暂时没有响应，请稍后重新连接。",
+};
+
+export const Route = createFileRoute("/sources/")({
+  validateSearch: z.object({
+    connected: z.number().optional().catch(undefined),
+    error: z
+      .enum(Object.keys(oauthErrors) as (keyof typeof oauthErrors)[])
+      .optional()
+      .catch(undefined),
+  }),
+  loader: () => loadSources(),
+  component: SourcesPage,
+});
+
+type Opened = { dialog: "settings" | "reconnect"; id: number };
+
+function SourcesPage() {
+  const data = Route.useLoaderData();
+  const search = Route.useSearch();
+  const router = useRouter();
+  const navigate = useNavigate();
+  const [isAdding, setAdding] = createSignal(false);
+  const [opened, setOpened] = createSignal<Opened>();
+  const [message, setMessage] = createSignal<string>();
+
+  refreshWhile(() => data().accounts.some((source) => source.busy), 2_000);
+
+  const failure = () => {
+    const { error } = search();
+    return error && oauthErrors[error];
+  };
+  const showAdding = () => isAdding() || data().accounts.length === 0;
+  const canSyncAll = () =>
+    data().accounts.some((source) => !source.isManual && source.status === "active");
+  const providerOf = (source: Source) =>
+    data().providers.find((provider) => provider.id === source.providerId)!;
+  const selected = (dialog: Opened["dialog"]) => {
+    const current = opened();
+    return current?.dialog === dialog && data().accounts.find(({ id }) => id === current.id);
+  };
+
+  const sync = async (source: Source) => {
+    const { error } = await syncSource({ data: { accountId: source.id } });
+    setMessage(error && `${source.name}：${error}`);
+    await router.invalidate();
+  };
+  const syncAll = async () => {
+    await syncAllSources();
+    setMessage(undefined);
+    await router.invalidate();
+  };
+  const reconnect = async (source: Source) => {
+    if (providerOf(source).auth !== "oauth") {
+      setOpened({ dialog: "reconnect", id: source.id });
+      return;
+    }
+    const result = await reconnectSource({ data: { accountId: source.id, input: {} } });
+    if ("redirect" in result) window.location.assign(result.redirect);
+    if ("error" in result) setMessage(result.error);
+  };
+
+  const columns: Column<Source>[] = [
+    {
+      header: "平台",
+      cell: (row) => (
+        <>
+          {row().name}
+          <Show when={caption(row())}>
+            <br />
+            <span class="text-caption text-muted">{caption(row())}</span>
+          </Show>
+        </>
+      ),
+    },
+    { header: "金额", numeric: true, cell: (row) => <Money value={row().value} /> },
+    {
+      header: "连接方式",
+      hideNarrow: true,
+      cell: (row) => <span class="text-muted">{row().connection}</span>,
+    },
+    {
+      header: "更新频率",
+      hideNarrow: true,
+      cell: (row) => (
+        <span class="text-muted">
+          {row().isManual ? "价格自动更新" : intervalLabel(row().interval)}
+        </span>
+      ),
+    },
+    {
+      header: "上次更新",
+      cell: (row) => (
+        <span class={problemOf(row()) ? "text-warn" : "text-muted"}>
+          {updatedLabel(row(), data().now)}
+        </span>
+      ),
+    },
+    {
+      header: "操作",
+      numeric: true,
+      cell: (row) => (
+        <span class="inline-flex flex-wrap justify-end gap-x-3 gap-y-1">
+          <Show when={row().isManual}>
+            <Link
+              to="/sources/$accountId"
+              params={{ accountId: String(row().id) }}
+              class="text-accent hover:underline"
+            >
+              查看
+            </Link>
+          </Show>
+          <Show when={!row().isManual && row().status === "active"}>
+            <Button variant="text" disabled={row().busy === "syncing"} onClick={() => sync(row())}>
+              更新
+            </Button>
+          </Show>
+          <Show when={row().status === "reauth_required"}>
+            <Button variant="text" onClick={() => reconnect(row())}>
+              重新连接
+            </Button>
+          </Show>
+          <Button variant="text" onClick={() => setOpened({ dialog: "settings", id: row().id })}>
+            设置
+          </Button>
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <DisplayScope settings={data().settings}>
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-title font-semibold">数据源</h1>
+        <div class="flex gap-2">
+          <Show when={canSyncAll()}>
+            <Button onClick={syncAll}>全部更新</Button>
+          </Show>
+          <Show when={data().accounts.length > 0}>
+            <Button variant="primary" onClick={() => setAdding((value) => !value)}>
+              {isAdding() ? "收起" : "添加数据源"}
+            </Button>
+          </Show>
+        </div>
+      </div>
+
+      <Show when={showAdding()}>
+        <ConnectPanel
+          providers={data().providers}
+          names={data().accounts.map((source) => source.name)}
+          onConnected={() => setAdding(false)}
+        />
+      </Show>
+
+      <div class="mt-4 grid gap-2 empty:hidden">
+        <Show when={failure()}>
+          <Notice
+            action={
+              <Button onClick={() => navigate({ to: "/sources", search: {} })}>知道了</Button>
+            }
+          >
+            {failure()}
+          </Notice>
+        </Show>
+        <Show when={message()}>
+          <Notice action={<Button onClick={() => setMessage(undefined)}>知道了</Button>}>
+            {message()}
+          </Notice>
+        </Show>
+        <For each={data().accounts.filter((source) => problemOf(source))} keyed={({ id }) => id}>
+          {(source) => (
+            <Notice
+              action={
+                <Show when={source().status === "reauth_required"}>
+                  <Button onClick={() => reconnect(source())}>重新连接</Button>
+                </Show>
+              }
+            >
+              <b>
+                {source().name}
+                {source().status === "reauth_required" ? "需要重新连接。" : "更新失败。"}
+              </b>
+              {source().lastError}
+              <Show when={source().lastSuccessAt}>
+                {(at) => (
+                  <>
+                    {" "}
+                    总资产仍使用{formatMoment(at(), data().now)}的 <Money value={source().value} />
+                    。
+                  </>
+                )}
+              </Show>
+            </Notice>
+          )}
+        </For>
+        <For
+          each={data().accounts.filter((source) => source.warnings.length > 0)}
+          keyed={({ id }) => id}
+        >
+          {(source) => (
+            <Notice>
+              <b>{source().name}</b>
+              <For each={source().warnings}>{(warning) => <p>{warning}</p>}</For>
+            </Notice>
+          )}
+        </For>
+      </div>
+
+      <Show when={data().accounts.length > 0}>
+        <div class="mt-4">
+          <Table
+            label="数据源"
+            columns={columns}
+            rows={data().accounts}
+            rowKey={(row) => String(row.id)}
+          />
+        </div>
+      </Show>
+
+      <form method="post" action="/logout" class="mt-12">
+        <Button type="submit" variant="text">
+          退出登录
+        </Button>
+      </form>
+
+      <Show when={selected("settings")}>
+        {(source) => (
+          <SettingsDialog
+            source={source()}
+            provider={providerOf(source())}
+            onClose={() => setOpened(undefined)}
+          />
+        )}
+      </Show>
+      <Show when={selected("reconnect")}>
+        {(source) => (
+          <ReconnectDialog
+            source={source()}
+            provider={providerOf(source())}
+            onClose={() => setOpened(undefined)}
+          />
+        )}
+      </Show>
+    </DisplayScope>
+  );
+}
+
+/** 停用是用户自己的选择，不用提醒。 */
+const problemOf = ({ status, lastError }: Source) =>
+  status === "reauth_required" || (status === "active" && lastError !== undefined);
+
+function caption({ name, providerName, status }: Source) {
+  const parts = [name !== providerName && providerName, status === "disabled" && "已停用"];
+  return parts.filter(Boolean).join(" · ");
+}
+
+function updatedLabel({ busy, lastSuccessAt }: Source, now: string) {
+  if (busy === "syncing") return "正在更新…";
+  if (busy === "settling") return "正在计算…";
+  return lastSuccessAt ? formatMoment(lastSuccessAt, now) : "还没有数据";
+}

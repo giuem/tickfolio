@@ -106,18 +106,18 @@ export async function writeSnapshot(
   return row!.id;
 }
 
-/** 重复同步时，平台流水号相同的记录保持不变。 */
+/** 重复同步时，平台流水号相同的记录保持不变。返回新增记录的日期。 */
 export async function writePlatformCashFlows(
   tx: Transaction,
   accountId: number,
   flows: ProviderCashFlow[],
 ) {
-  if (flows.length === 0) return;
+  if (flows.length === 0) return [];
   const idOf = await ensureInstruments(
     tx,
     flows.map((flow) => flow.instrument),
   );
-  await tx
+  const rows = await tx
     .insert(cashFlows)
     .values(
       flows.map((flow) => ({
@@ -130,5 +130,7 @@ export async function writePlatformCashFlows(
         externalId: flow.externalId,
       })),
     )
-    .onConflictDoNothing({ target: [cashFlows.accountId, cashFlows.externalId] });
+    .onConflictDoNothing({ target: [cashFlows.accountId, cashFlows.externalId] })
+    .returning({ day: cashFlows.date });
+  return rows.map((row) => row.day);
 }

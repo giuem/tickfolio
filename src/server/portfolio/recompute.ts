@@ -24,7 +24,8 @@ import {
 import { MarketData, type Holding } from "./market-data";
 
 export interface RecomputeDeps {
-  db: Database;
+  /** 传入事务时，重算和这个事务里的其他修改一起生效。 */
+  db: Database | Transaction;
   findProvider: (id: string) => PositionProvider;
 }
 
@@ -37,30 +38,37 @@ export interface DayRange {
 /** 每条 daily_values 有 7 个参数，Postgres 一条语句最多 65535 个。 */
 const BATCH = 5_000;
 
+/** 同一账户的修改和重算排队执行，后开始的能读到先完成的结果。 */
+export async function lockAccount(tx: Transaction, accountId: number) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('recompute'), ${accountId}::int)`);
+}
+
 /** 重算一个账户在一段日期内的每日数据，其他日期不动。 */
 export async function recomputeAccount(deps: RecomputeDeps, accountId: number, range: DayRange) {
   await deps.db.transaction(async (tx) => {
-    // 同一账户的重算排队执行，后开始的能读到先完成的结果。
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('recompute'), ${accountId}::int)`);
+    await lockAccount(tx, accountId);
     const [account] = await tx.select().from(accounts).where(eq(accounts.id, accountId));
     if (!account) return;
 
     const now = new Date();
     const today = toDay(now);
     const to = range.to && range.to < today ? range.to : today;
+    // 算到今天时，顺便补上之前中断或还没结算的日子，否则下面更新 computedThrough 后它们会被漏掉。
+    const settled = account.computedThrough ?? "0001-01-01";
+    const since = to === today && settled < range.from ? settled : range.from;
     const [first] = await tx
       .select({ takenAt: sql<Date | null>`min(${snapshots.takenAt})`.mapWith(snapshots.takenAt) })
       .from(snapshots)
       .where(eq(snapshots.accountId, accountId));
     const firstDay = first?.takenAt ? toDay(first.takenAt) : undefined;
-    const from = firstDay && firstDay > range.from ? firstDay : range.from;
+    const from = firstDay && firstDay > since ? firstDay : since;
 
     await tx
       .delete(dailyValues)
       .where(
         and(
           eq(dailyValues.accountId, accountId),
-          gte(dailyValues.date, range.from),
+          gte(dailyValues.date, since),
           lte(dailyValues.date, to),
         ),
       );
@@ -101,7 +109,7 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
     for (let start = 0; start < values.length; start += BATCH) {
       await tx.insert(dailyValues).values(values.slice(start, start + BATCH));
     }
-    await saveDerivedFlows(tx, accountId, range.from, to, derived);
+    await saveDerivedFlows(tx, accountId, since, to, derived);
     if (to === today) {
       await tx.update(accounts).set({ computedThrough: today }).where(eq(accounts.id, accountId));
     }
@@ -253,28 +261,7 @@ async function saveDerivedFlows(
     });
 }
 
-/** 某个时刻的快照变化后要重算的日期：从当天到下一份快照那天。 */
-export async function rangeOfSnapshot(
-  db: Database,
-  accountId: number,
-  takenAt: Date,
-): Promise<DayRange> {
-  const from = toDay(takenAt);
-  const [next] = await db
-    .select({ takenAt: snapshots.takenAt })
-    .from(snapshots)
-    .where(
-      and(
-        eq(snapshots.accountId, accountId),
-        sql`${snapshots.takenAt} >= ${startOfDay(addDays(from, 1))}`,
-      ),
-    )
-    .orderBy(snapshots.takenAt)
-    .limit(1);
-  return { from, to: next && toDay(next.takenAt) };
-}
-
-/** 价格变化后，重算持有过这个资产的账户。 */
+/** 价格变化后，重算持有过或转入转出过这个资产的账户。 */
 export async function recomputeForPrices(deps: RecomputeDeps, changes: Map<number, DayRange>) {
   const { db } = deps;
   const byAccount = new Map<number, DayRange>();
@@ -310,7 +297,13 @@ export async function recomputeForPrices(deps: RecomputeDeps, changes: Map<numbe
       .selectDistinct({ accountId: snapshots.accountId })
       .from(positions)
       .innerJoin(snapshots, eq(snapshots.id, positions.snapshotId))
-      .where(eq(positions.instrumentId, instrumentId));
+      .where(eq(positions.instrumentId, instrumentId))
+      .union(
+        db
+          .select({ accountId: cashFlows.accountId })
+          .from(cashFlows)
+          .where(eq(cashFlows.instrumentId, instrumentId)),
+      );
     const range = { from: earlier ? from : "0001-01-01", to: next?.date };
     for (const { accountId } of holders) {
       byAccount.set(accountId, mergeRanges(byAccount.get(accountId), range));
@@ -332,8 +325,8 @@ export async function recomputeAll(deps: RecomputeDeps, range: DayRange) {
 }
 
 /**
- * 过了零点还没有新一天数据的账户，从最后算过的那天开始补。
- * 那天当时用的是盘中价，也要用收盘价重新结算。
+ * 补算还没有算到今天的账户，包括有新快照的，以及过了零点的。
+ * 最后算过的那天用的可能是盘中价，所以从那天开始。
  */
 export async function recomputeStale(deps: RecomputeDeps) {
   const rows = await deps.db
@@ -341,6 +334,10 @@ export async function recomputeStale(deps: RecomputeDeps) {
     .from(accounts)
     .where(lt(accounts.computedThrough, toDay(new Date())));
   for (const { id, computedThrough } of rows) {
-    await recomputeAccount(deps, id, { from: computedThrough! });
+    try {
+      await recomputeAccount(deps, id, { from: computedThrough! });
+    } catch (error) {
+      console.error(`账户 ${id} 的每日数据计算失败，稍后重试`, error);
+    }
   }
 }

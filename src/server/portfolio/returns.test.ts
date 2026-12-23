@@ -18,7 +18,6 @@ import type { InstrumentRef, ProviderPosition } from "../providers/types";
 import { getPerformance } from "./performance";
 import { reconcile } from "./reconcile";
 import {
-  rangeOfSnapshot,
   recomputeAccount,
   recomputeForPrices,
   recomputeStale,
@@ -415,7 +414,7 @@ test("修改历史数据后，只重算受影响的日期", async () => {
   // 补录 12 月 3 日的快照，影响到 6 日的下一份快照为止。
   let before = await readIds();
   await account.hold(noon("2026-12-03"), [[apple, "2"]]);
-  await account.recompute(await rangeOfSnapshot(db, account.id, noon("2026-12-03")));
+  await account.recompute({ from: "2026-12-03", to: "2026-12-06" });
   expect(await changedDays(before)).toEqual([
     "2026-12-03",
     "2026-12-04",

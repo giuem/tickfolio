@@ -1,4 +1,4 @@
-import { and, desc, eq, sql, sum } from "drizzle-orm";
+import { and, desc, eq, sum } from "drizzle-orm";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts, dailyValues, positions, snapshots } from "../db/schema";
@@ -8,6 +8,7 @@ import { MarketData } from "./market-data";
 const TOLERANCE = 0.01;
 /** 相差不到 1 美元时不提醒，小账户的零头很容易超过 1%。 */
 const NEGLIGIBLE = 1;
+const MISMATCH = "平台显示的总资产是";
 
 /** 刚更新完时，用平台自己给出的总资产核对，发现漏掉的子账户。 */
 export async function reconcile(db: Database, accountId: number) {
@@ -31,13 +32,14 @@ export async function reconcile(db: Database, accountId: number) {
     ? await valueOfReport(db, snapshot)
     : await valueOfDay(db, accountId, day);
   const difference = computed.minus(reported).abs();
-  if (difference.lte(NEGLIGIBLE) || difference.lte(reported.abs().times(TOLERANCE))) return;
-  const warning = `平台显示的总资产是 $${reported.toFixed(0)}，这里算出 $${computed.toFixed(0)}，可能有子账户或资产没有统计到。`;
-  console.warn(`账户 ${accountId} 的总额和平台不一致`, warning);
-  await db
-    .update(accounts)
-    .set({ warnings: sql`${accounts.warnings} || ${JSON.stringify([warning])}::jsonb` })
-    .where(eq(accounts.id, accountId));
+  // 连续核对几次时，只保留最后一次的结果。
+  const warnings = account.warnings.filter((warning) => !warning.startsWith(MISMATCH));
+  if (difference.gt(NEGLIGIBLE) && difference.gt(reported.abs().times(TOLERANCE))) {
+    const warning = `${MISMATCH} $${reported.toFixed(0)}，这里算出 $${computed.toFixed(0)}，可能有子账户或资产没有统计到。`;
+    console.warn(`账户 ${accountId} 的总额和平台不一致`, warning);
+    warnings.push(warning);
+  }
+  await db.update(accounts).set({ warnings }).where(eq(accounts.id, accountId));
 }
 
 async function valueOfDay(db: Database, accountId: number, day: string) {

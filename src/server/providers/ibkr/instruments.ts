@@ -58,8 +58,8 @@ export function toInstrument(
     case "BOND":
     case "BILL":
     case "CMDTY": {
-      // 没有债券和贵金属这两种类型，归到股票，用 market 区分。它们没有行情源，按报表的价格估值。
-      const kind = assetCategory === "FUND" ? "fund" : "stock";
+      // 债券和贵金属没有行情源，按报表的价格估值。
+      const kind = assetCategory === "FUND" ? "fund" : "other";
       const { symbol } = contract;
       return { instrument: { kind, market: assetCategory, symbol, name, currency } };
     }

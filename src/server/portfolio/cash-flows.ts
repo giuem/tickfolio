@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ne } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { startOfDay, toDay } from "../calendar";
 import type { Database } from "../db/client";
@@ -6,7 +6,7 @@ import { accounts, cashFlows, type cashFlowCategory } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "./calculate";
 import { MarketData } from "./market-data";
-import { recomputeAccount, type RecomputeDeps } from "./recompute";
+import { lockAccount, recomputeAccount, type RecomputeDeps } from "./recompute";
 
 /** 所有出入金，新的在前，按当天的价格和汇率换算。合计包含全部记录，不只是返回的这些。 */
 export async function getCashFlows(
@@ -80,7 +80,7 @@ export async function reclassifyCashFlow(
 ) {
   await db.transaction(async (tx) => {
     // 先拿重算用的锁。否则后台正在重算时，两边会互相等对方手里的记录。
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('recompute'), ${accountId}::int)`);
+    await lockAccount(tx, accountId);
     const changed = await tx
       .update(cashFlows)
       .set({ category })

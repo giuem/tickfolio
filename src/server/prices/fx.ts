@@ -35,10 +35,9 @@ const frankfurter: FxSource = {
 
 /** 备用源每天一个文件，只补最近几天，并且只取券商账户里常见的货币。 */
 const BACKUP_DAYS = 7;
-const BACKUP_CURRENCIES = "CNY HKD EUR GBP JPY SGD AUD CAD CHF".split(" ");
 const currencyApiRates = z.object({ usd: z.record(z.string(), decimalString) });
 
-const currencyApi: FxSource = {
+const currencyApi = (currencies: string[]): FxSource => ({
   id: "currency-api",
   async load(ctx, from) {
     // 当天的文件可能还没有发布，所以只取到昨天。
@@ -49,7 +48,7 @@ const currencyApi: FxSource = {
         const url = `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${day}/v1/currencies/usd.min.json`;
         const { body } = await requestJson(ctx, url);
         const { usd } = parseResponse(currencyApiRates, body, "备用汇率");
-        return BACKUP_CURRENCIES.map((currency) => ({
+        return currencies.map((currency) => ({
           day,
           currency,
           perUsd: usd[currency.toLowerCase()]!,
@@ -58,7 +57,7 @@ const currencyApi: FxSource = {
     );
     return days.flat();
   },
-};
+});
 
 const PRECISION = 12;
 const tether = tetherSources.map((source): FxSource => ({
@@ -75,6 +74,9 @@ const tether = tetherSources.map((source): FxSource => ({
 
 /** 每组独立取数，组内按顺序尝试。probe 是用来判断历史汇率是否取全的货币。 */
 export const fxSourceGroups = [
-  { probe: "CNY", sources: [frankfurter, currencyApi] },
-  { probe: "USDT", sources: tether },
+  {
+    probe: "CNY",
+    sources: [frankfurter, currencyApi("CNY HKD EUR GBP JPY SGD AUD CAD CHF".split(" "))],
+  },
+  { probe: "USDT", sources: [...tether, currencyApi(["USDT"])] },
 ];

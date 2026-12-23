@@ -1,6 +1,8 @@
 import { eq, sql } from "drizzle-orm";
+import { addDays, toDay } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts } from "../db/schema";
+import { lockAccount } from "../portfolio/recompute";
 import { toProviderError, type ProviderError } from "../providers/errors";
 import type { PositionProvider } from "../providers/types";
 import { decryptCredentials, encryptCredentials } from "./credentials";
@@ -55,8 +57,12 @@ async function save(
   provider: PositionProvider,
 ) {
   const { now, takenAt, positions, warnings, reportedTotal, flows } = result;
+  // 正在进行的重算没有读到这次的数据，等它结束再写，否则它会把这些日子标为已经算完。
+  await lockAccount(tx, accountId);
   await writeSnapshot(tx, { accountId, takenAt, source: "sync", positions });
-  await writePlatformCashFlows(tx, accountId, flows);
+  const flowDays = await writePlatformCashFlows(tx, accountId, flows);
+  // 日终报表可能是上周五的，昨晚提交的提现可能今天才出现在记录里，都要从那天开始重算。
+  const changedFrom = [toDay(takenAt), ...flowDays].toSorted()[0]!;
   // 用户可能在更新期间改了频率，所以以现在的设置为准。
   const [account] = await tx.select().from(accounts).where(eq(accounts.id, accountId));
   await tx
@@ -69,6 +75,7 @@ async function save(
       warnings,
       reportedTotal: reportedTotal?.amount.toString() ?? null,
       reportedCurrency: reportedTotal?.currency ?? null,
+      computedThrough: sql`least(${accounts.computedThrough}, ${addDays(changedFrom, -1)})`,
     })
     .where(eq(accounts.id, accountId));
 }

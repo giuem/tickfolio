@@ -1,15 +1,9 @@
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, eq, lte, min } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { syncAccount, type SyncDeps } from "../accounts/sync";
-import { accounts, snapshots } from "../db/schema";
+import { accounts, fxRates } from "../db/schema";
 import { reconcile } from "../portfolio/reconcile";
-import {
-  rangeOfSnapshot,
-  recomputeAccount,
-  recomputeAll,
-  recomputeForPrices,
-  recomputeStale,
-} from "../portfolio/recompute";
+import { recomputeAll, recomputeForPrices, recomputeStale } from "../portfolio/recompute";
 import { refreshDuePrices, refreshFxRates } from "../prices/refresh";
 
 const SYNC = "sync-account";
@@ -86,22 +80,31 @@ export class JobEngine {
     await recomputeStale(this.#deps);
   }
 
-  /** 持仓变化后调用：取到新资产的价格，重算受影响的日期，再和平台总额核对。 */
-  async settleAccount(accountId: number, changedAt: Date) {
-    // 正在进行的一轮可能在新资产入库之前就开始了，所以等它结束后再跑一轮。
+  /** 有新资产时调用。正在进行的一轮可能在资产入库之前就开始了，所以等它结束后再跑一轮。 */
+  async refreshNewInstruments() {
     await this.#refreshing;
     await this.refreshPrices();
-    const { db } = this.#deps;
-    const [latest] = await db
-      .select({ takenAt: snapshots.takenAt })
-      .from(snapshots)
-      .where(eq(snapshots.accountId, accountId))
-      .orderBy(desc(snapshots.id))
-      .limit(1);
-    // 日终报表的快照时刻早于取数的时刻，可能隔着周末，要从它那天开始重算。
-    const from = latest && latest.takenAt < changedAt ? latest.takenAt : changedAt;
-    await recomputeAccount(this.#deps, accountId, await rangeOfSnapshot(db, accountId, from));
-    await reconcile(db, accountId);
+  }
+
+  /** 手动录入后调用，day 是录入的日期。它早于已有的汇率时，汇率也要重新取。 */
+  async settleManualEntry(day: string) {
+    const [earliest] = await this.#deps.db.select({ day: min(fxRates.date) }).from(fxRates);
+    await this.#refreshing;
+    if (!earliest?.day || day < earliest.day) this.#nextFxAt = 0;
+    await this.refreshPrices();
+  }
+
+  /** 同步成功后调用：取到新资产的价格，算出每日数据，再和平台总额核对。 */
+  async settleAccount(accountId: number) {
+    await this.refreshNewInstruments();
+    await reconcile(this.#deps.db, accountId);
+  }
+
+  /** 用户在页面上连接账户后调用，不等它完成。中断时由后台的下一轮补算。 */
+  settleInBackground(accountId: number) {
+    this.settleAccount(accountId).catch((error: unknown) =>
+      console.error(`账户 ${accountId} 的收益计算失败`, error),
+    );
   }
 
   /** 等正在跑的任务完成。超时的任务会中断，下次启动后重新执行。 */
@@ -114,17 +117,20 @@ export class JobEngine {
 
   async #sync(accountId: number, signal: AbortSignal) {
     const account = await this.#findAccount(accountId);
-    if (account?.status !== "active" || isBlocked(account)) return;
-    const startedAt = new Date();
+    if (account?.status !== "active" || !this.#canSync(account) || isBlocked(account)) return;
     const error = await syncAccount({ ...this.#deps, signal }, accountId);
     signal.throwIfAborted();
-    if (!error) await this.settleAccount(accountId, startedAt);
+    if (!error) await this.settleAccount(accountId);
   }
 
   async #findAccount(accountId: number) {
     const { db } = this.#deps;
     const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId));
     return account;
+  }
+
+  #canSync({ providerId }: { providerId: string }) {
+    return this.#deps.findProvider(providerId).auth.type !== "none";
   }
 
   async #enqueue(accountId: number) {
@@ -144,7 +150,7 @@ export class JobEngine {
   async requestSync(accountId: number): Promise<SyncRequest> {
     if ((await this.syncingAccounts()).has(accountId)) return { state: "syncing" };
     const account = await this.#findAccount(accountId);
-    if (account?.status !== "active") return { state: "unavailable" };
+    if (account?.status !== "active" || !this.#canSync(account)) return { state: "unavailable" };
     if (isBlocked(account)) return { state: "too_soon", retryAt: account.blockedUntil };
     await this.#enqueue(accountId);
     return { state: "syncing" };

@@ -1,0 +1,1 @@
+ALTER TYPE "public"."instrument_kind" ADD VALUE 'other';

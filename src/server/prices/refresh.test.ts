@@ -120,6 +120,15 @@ test("补录更早的持仓后，补取更早的价格", async () => {
   expect(await requestedFrom()).toBe("2026-12-17");
 });
 
+test("补录一个后来已经清仓的资产，历史价格也会取到，失败后接着重试", async () => {
+  const { db, hold, refresh, makeDue } = await setup();
+  await hold(new Date("2026-12-23T04:00:00Z"), []);
+  expect((await refresh({})).size).toBe(0);
+  await makeDue();
+  expect((await refresh({ [YAHOO]: yahooReply([1530]) })).size).toBe(1);
+  expect(Object.keys(await readCloses(db))).toEqual(["2026-12-23"]);
+});
+
 test("手动填的价格不被覆盖", async () => {
   const { db, refresh } = await setup();
   const [instrument] = await db.select().from(instruments);

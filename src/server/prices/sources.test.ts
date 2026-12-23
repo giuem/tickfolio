@@ -97,6 +97,30 @@ test("盘中的价格只作为最新价，不当作收盘价", async () => {
   }
 });
 
+test("Yahoo 还没有给出当天收盘价时，用它的最新价", async () => {
+  // 2026 年 12 月 24 日凌晨贵州茅台的真实响应，23 日的收盘价是空的。
+  const reply = {
+    chart: {
+      result: [
+        {
+          meta: { currency: "CNY", regularMarketPrice: 1535.84, regularMarketTime: 1798009202 },
+          timestamp: [1797816600, 1797903000, 1797989400],
+          indicators: { quote: [{ close: [1500.9300537109375, 1530.0, null] }] },
+        },
+      ],
+    },
+  };
+  const replies = { "GET query1.finance.yahoo.com/v8/finance/chart/600519.SS": reply };
+  const options = { from: "2026-12-21", now: "2026-12-23T17:26:00Z", replies };
+  const history = await load(yahoo, stock("CN", "600519"), options).result;
+  expect(closesOf(history)).toEqual({
+    "2026-12-21": "1500.93",
+    "2026-12-22": "1530",
+    "2026-12-23": "1535.84",
+  });
+  expect(history.latest).toMatchObject({ day: "2026-12-23" });
+});
+
 test("各市场的代码转换成数据源的写法", async () => {
   const cases = [
     ["HK", "00700", "0700.HK", "116.00700"],

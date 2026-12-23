@@ -1,10 +1,11 @@
 import { ibkr } from "./ibkr";
 import { longbridge } from "./longbridge";
+import { manual } from "./manual";
 import { okx } from "./okx";
 import type { PositionProvider } from "./types";
 
-/** 接入新平台只需要写一个文件，再加到这里。 */
-const providers = [ibkr, longbridge, okx] as readonly PositionProvider[];
+/** 接入新平台只需要写一个文件，再加到这里。页面按这里的顺序列出。 */
+const providers = [ibkr, longbridge, okx, manual] as readonly PositionProvider[];
 
 export function listProviders() {
   return providers;

@@ -26,12 +26,14 @@ const day = () => date({ mode: "string" });
 
 export const accountStatus = pgEnum("account_status", ["active", "reauth_required", "disabled"]);
 export const syncSchedule = pgEnum("sync_schedule", ["default", "hourly", "daily", "manual"]);
+/** other 是没有行情源的其他资产，例如手动录入时自定义的，以及债券。 */
 export const instrumentKind = pgEnum("instrument_kind", [
   "stock",
   "fund",
   "crypto",
   "cash",
   "option",
+  "other",
 ]);
 export const snapshotSource = pgEnum("snapshot_source", ["sync", "manual", "backfill"]);
 export const cashFlowSource = pgEnum("cash_flow_source", ["platform", "inferred", "initial"]);
@@ -56,7 +58,7 @@ export const accounts = pgTable("accounts", {
   lastSuccessAt: moment(),
   lastError: text(),
   lastErrorAt: moment(),
-  /** 每日数据算到了哪天。过了零点要接着往后算。 */
+  /** 到这天为止的每日数据已经算好。有新数据时往前移，后台会接着往后算。 */
   computedThrough: day(),
   /** 平台自己给出的总资产，用来核对有没有漏掉子账户。 */
   reportedTotal: numeric(),
@@ -94,7 +96,7 @@ export const instruments = pgTable(
     kind: instrumentKind().notNull(),
     symbol: text().notNull(),
     name: text().notNull(),
-    /** 股票是市场（US、HK、CN），链上代币是链名，自定义资产是 CUSTOM，其余为空字符串。 */
+    /** 股票是市场（US、HK、CN），链上代币是链名，其余为空字符串。 */
     market: text().notNull().default(""),
     contractAddress: text(),
     /** 计价货币。 */

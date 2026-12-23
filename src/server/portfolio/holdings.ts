@@ -230,8 +230,8 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
         key,
         ...describe(addUp(members)),
         name: group?.name ?? instrument.name,
-        // 自定义资产的代码是内部编号。
-        symbol: group || instrument.market === "CUSTOM" ? null : instrument.symbol,
+        // 自定义资产没有代码，交易所的币种名称就是代码，都不用重复显示。
+        symbol: group || instrument.symbol === instrument.name ? null : instrument.symbol,
         category: categoryOf(instrument, group !== null),
         account: String(accountId),
         accountName: accountName.get(accountId)!,

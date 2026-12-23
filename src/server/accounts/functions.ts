@@ -1,0 +1,304 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { createServerFn } from "@tanstack/solid-start";
+import { getRequest } from "@tanstack/solid-start/server";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { toDay } from "../calendar";
+import { getDb } from "../db/client";
+import { accounts, instrumentKind, syncSchedule } from "../db/schema";
+import { Decimal } from "../decimal";
+import { currentDisplay } from "../display";
+import { getJobs } from "../jobs/engine";
+import { publicOrigin } from "../origin";
+import { present } from "../portfolio/present";
+import { searchInstruments } from "../prices/search";
+import { sourcesFor } from "../prices/sources";
+import { toProviderError } from "../providers/errors";
+import { manual } from "../providers/manual";
+import { listProviders } from "../providers/registry";
+import type { InstrumentRef, PositionProvider } from "../providers/types";
+import { getSyncDeps } from "./deps";
+import { deleteAccount, intervalOf, listAccounts, setEnabled, updateSettings } from "./manage";
+import { createManualAccount, listManualHoldings, saveManualEntry } from "./manual";
+import { startOAuth } from "./oauth";
+import { connectAccount, findAccount, reconnectAccount } from "./sync";
+
+const schedules = syncSchedule.enumValues;
+const accountId = z.number().int().positive();
+const name = z.string().trim().min(1).max(50);
+const settings = z.object({ name, schedule: z.enum(schedules) });
+
+/** 列表里显示的连接方式，例如“API key”。 */
+function connectionOf({ auth }: PositionProvider) {
+  switch (auth.type) {
+    case "oauth":
+      return "OAuth";
+    case "none":
+      return "手动";
+    case "fields":
+      return auth.fields[0]?.label ?? "";
+  }
+}
+
+function describeProvider(provider: PositionProvider) {
+  const { id, name, help, auth } = provider;
+  const defaultInterval = intervalOf(provider, "default");
+  return {
+    id,
+    name,
+    help,
+    auth: auth.type,
+    fields: auth.type === "fields" ? auth.fields : [],
+    /** 可以选的更新频率和实际间隔。平台限制下和默认一样的不重复列出。 */
+    schedules: schedules
+      .map((schedule) => ({ schedule, interval: intervalOf(provider, schedule) }))
+      .filter(({ schedule, interval }) => schedule === "default" || interval !== defaultInterval),
+  };
+}
+
+export const loadSources = createServerFn().handler(async () => {
+  const syncing = await getJobs().syncingAccounts();
+  const display = currentDisplay();
+  const rows = await listAccounts(getSyncDeps(), display.currency);
+  return {
+    settings: display,
+    now: new Date().toISOString(),
+    providers: listProviders().map(describeProvider),
+    accounts: present(
+      rows.map((account) => ({
+        id: account.id,
+        name: account.name,
+        providerId: account.providerId,
+        providerName: account.provider.name,
+        connection: connectionOf(account.provider),
+        isManual: account.provider.auth.type === "none",
+        status: account.status,
+        schedule: account.schedule,
+        interval: account.interval,
+        lastSuccessAt: account.lastSuccessAt?.toISOString(),
+        lastError: account.lastError ?? undefined,
+        // 核对总额的提醒里写有金额。
+        warnings: display.hidden
+          ? account.warnings.map((warning) => warning.replace(/\$[\d,.]+/g, "$ ••••"))
+          : account.warnings,
+        value: account.value,
+        busy: syncing.has(account.id) ? "syncing" : account.settling ? "settling" : undefined,
+        history: account.history,
+      })),
+      display,
+    ),
+  };
+});
+
+export type Sources = Awaited<ReturnType<typeof loadSources>>;
+export type Source = Sources["accounts"][number];
+export type ProviderInfo = Sources["providers"][number];
+
+export type ConnectResult = { connected: number } | { redirect: string } | { error: string };
+
+function explain(error: unknown) {
+  if (error instanceof z.ZodError) return "填写的内容格式不对，请检查后重试。";
+  const reason = toProviderError(error);
+  if (reason !== error) console.error("连接失败", error);
+  return reason === error ? reason.message : "连接时出现意外错误，请稍后再试。";
+}
+
+const input = z.record(z.string(), z.string().max(5_000));
+
+async function attempt(connect: () => Promise<ConnectResult>): Promise<ConnectResult> {
+  try {
+    return await connect();
+  } catch (error) {
+    return { error: explain(error) };
+  }
+}
+
+export const connectSource = createServerFn({ method: "POST" })
+  .validator(settings.extend({ providerId: z.string(), input }))
+  .handler(({ data: { providerId, name, schedule, input } }) =>
+    attempt(async () => {
+      const deps = getSyncDeps();
+      const provider = deps.findProvider(providerId);
+      switch (provider.auth.type) {
+        case "none":
+          return { connected: await createManualAccount(deps.db, name) };
+        case "oauth": {
+          const origin = publicOrigin(getRequest());
+          return {
+            redirect: await startOAuth(deps, { origin, provider: providerId, name, schedule }),
+          };
+        }
+        case "fields": {
+          const connected = await connectAccount(deps, provider, { name, schedule }, input);
+          getJobs().settleInBackground(connected);
+          return { connected };
+        }
+      }
+    }),
+  );
+
+/** 用新的凭证重新连接。历史数据不变。 */
+export const reconnectSource = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId, input }))
+  .handler(({ data: { accountId, input } }) =>
+    attempt(async () => {
+      const deps = getSyncDeps();
+      const { providerId } = await findAccount(deps, accountId);
+      if (deps.findProvider(providerId).auth.type === "oauth") {
+        const origin = publicOrigin(getRequest());
+        return { redirect: await startOAuth(deps, { origin, accountId }) };
+      }
+      await reconnectAccount(deps, accountId, input);
+      getJobs().settleInBackground(accountId);
+      return { connected: accountId };
+    }),
+  );
+
+/** 更新一个账户。返回不能更新的原因。 */
+export const syncSource = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId }))
+  .handler(async ({ data }): Promise<{ error?: string }> => {
+    const result = await getJobs().requestSync(data.accountId);
+    if (result.state === "syncing") return {};
+    if (result.state === "unavailable") return { error: "这个账户现在不能更新。" };
+    const seconds = Math.max(1, Math.ceil((result.retryAt.getTime() - Date.now()) / 1000));
+    const wait = seconds > 90 ? `${Math.ceil(seconds / 60)} 分钟` : `${seconds} 秒`;
+    return { error: `刚刚更新过，请过 ${wait}再试。` };
+  });
+
+/** 更新所有可以更新的账户。刚更新过的跳过。 */
+export const syncAllSources = createServerFn({ method: "POST" }).handler(async () => {
+  const rows = await getDb()
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(eq(accounts.status, "active"));
+  await Promise.all(rows.map(({ id }) => getJobs().requestSync(id)));
+});
+
+export const saveSourceSettings = createServerFn({ method: "POST" })
+  .validator(settings.extend({ accountId }))
+  .handler(async ({ data: { accountId, ...values } }) => {
+    await updateSettings(getSyncDeps(), accountId, values);
+  });
+
+export const enableSource = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId, enabled: z.boolean() }))
+  .handler(async ({ data }) => {
+    await setEnabled(getSyncDeps(), data.accountId, data.enabled);
+    if (data.enabled) await getJobs().enqueueDue();
+  });
+
+export const removeSource = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId }))
+  .handler(({ data }) => deleteAccount(getDb(), data.accountId));
+
+const instrument = z.object({
+  kind: z.enum(instrumentKind.enumValues),
+  symbol: z.string().trim().min(1).max(100),
+  name: z.string().trim().min(1).max(100),
+  market: z.string().max(50).optional(),
+  contractAddress: z.string().max(100).nullish(),
+  currency: z.string().regex(/^[A-Z]{3,4}$/),
+}) satisfies z.ZodType<InstrumentRef>;
+
+export const loadManualAccount = createServerFn()
+  .validator(z.object({ accountId }))
+  .handler(async ({ data }) => {
+    const db = getDb();
+    const [account] = await db
+      .select({ id: accounts.id, name: accounts.name })
+      .from(accounts)
+      .where(and(eq(accounts.id, data.accountId), eq(accounts.providerId, manual.id)));
+    if (!account) return undefined;
+    const display = currentDisplay();
+    const holdings = await listManualHoldings(db, account.id);
+    return {
+      ...account,
+      settings: display,
+      today: toDay(new Date()),
+      holdings: holdings.map(({ instrument: ref, quantity, amount, price, value }) => ({
+        instrument: ref,
+        /** 有行情，价格自动更新。 */
+        isListed: ref.kind === "cash" || sourcesFor(toInstrument(ref)).length > 0,
+        /** 隐藏金额时不给出数量，因为乘上公开的价格就是金额。 */
+        held: display.hidden
+          ? undefined
+          : quantity
+            ? { mode: "quantity" as const, value: quantity.toString() }
+            : { mode: "amount" as const, value: amount!.toString() },
+        price: price && { ...price, value: price.value.toString() },
+        value: value && (display.hidden ? "0" : value[display.currency].toString()),
+      })),
+    };
+  });
+
+const toInstrument = ({ kind, symbol, market = "", contractAddress = null }: InstrumentRef) => ({
+  kind,
+  symbol,
+  market,
+  contractAddress,
+});
+
+export type ManualAccount = NonNullable<Awaited<ReturnType<typeof loadManualAccount>>>;
+export type ManualHoldingView = ManualAccount["holdings"][number];
+
+export const searchAssets = createServerFn()
+  .validator(z.object({ query: z.string().max(50) }))
+  .handler(async ({ data }): Promise<{ results: InstrumentRef[]; problem?: string }> => {
+    try {
+      const { results, isPartial } = await searchInstruments({ fetch }, data.query);
+      return { results, problem: isPartial ? "结果可能不全，可以稍后再搜一次。" : undefined };
+    } catch (error) {
+      console.error("搜索资产失败", error);
+      return { results: [], problem: "暂时搜索不了，请稍后再试。" };
+    }
+  });
+
+const entryRequest = z.object({
+  accountId,
+  instrument,
+  day: z.string(),
+  /** quantity 是数量，amount 是总金额。 */
+  mode: z.enum(["quantity", "amount"]),
+  value: z.string(),
+  price: z.string().optional(),
+});
+export type EntryRequest = z.infer<typeof entryRequest>;
+
+/** 允许带千分位逗号和空格。 */
+function parseNumber(text: string) {
+  const plain = text.replace(/[,，\s]/g, "");
+  return /^-?\d{1,20}(\.\d{1,18})?$/.test(plain) ? new Decimal(plain) : undefined;
+}
+
+const EARLIEST = "2000-01-01";
+/** 新资产要先取价格。等不到时先返回，价格取到后页面会自动更新。 */
+const PRICE_WAIT = 8_000;
+
+export const saveEntry = createServerFn({ method: "POST" })
+  .validator(entryRequest)
+  .handler(async ({ data }): Promise<{ error?: string }> => {
+    const { day, instrument: ref } = data;
+    const value = parseNumber(data.value);
+    if (!value) return { error: `${data.mode === "quantity" ? "数量" : "金额"}要填数字。` };
+    const price = data.price === undefined ? undefined : parseNumber(data.price);
+    if (data.price !== undefined && !price?.gte(0)) return { error: "单价要填不小于 0 的数字。" };
+    if (!z.iso.date().safeParse(day).success || day < EARLIEST || day > toDay(new Date())) {
+      return { error: "日期不能晚于今天，也不能早于 2000 年。" };
+    }
+    const deps = getSyncDeps();
+    const account = await findAccount(deps, data.accountId);
+    if (account.providerId !== manual.id) return { error: "只有手动录入的账户可以修改持仓。" };
+    await saveManualEntry(deps, account.id, {
+      instrument: ref,
+      day,
+      holding:
+        data.mode === "quantity" ? { quantity: value } : { amount: value, currency: ref.currency },
+      price,
+    });
+    await Promise.race([
+      getJobs().settleManualEntry(day),
+      sleep(PRICE_WAIT, undefined, { ref: false }),
+    ]);
+    return {};
+  });
