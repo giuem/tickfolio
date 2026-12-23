@@ -56,7 +56,7 @@ function toError(
         options,
       );
     case "permission":
-      return new CredentialsError(`${name} 的 API key 没有读取权限。`, options);
+      return new CredentialsError(`${name} 的 API key 没有读取权限（${endpoint}）。`, options);
     // 下面两种不用更换 key，处理好以后会自动恢复，所以不算凭证失效。
     case "ip": {
       const ip = message.split(/[^\w.:]+/).find((word) => isIP(word));
