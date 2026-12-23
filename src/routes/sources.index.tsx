@@ -212,8 +212,8 @@ function SourcesPage() {
                 {(at) => (
                   <>
                     {" "}
-                    总资产仍使用{formatMoment(at(), data().now)}的 <Money value={source().value} />
-                    。
+                    总资产仍按上次的 <Money value={source().value} /> 计算（
+                    {formatMoment(at(), data().now)}）。
                   </>
                 )}
               </Show>

@@ -392,8 +392,8 @@ function Showcase() {
 
       <Section title="提示条">
         <Notice action={<Button>重新连接</Button>}>
-          <b>Bitget 的 API key 已失效。</b>总资产仍使用 12 月 22 日的 <Money value={amount(4100)} />
-          。
+          <b>Bitget 的 API key 已失效。</b>总资产仍按上次的 <Money value={amount(4100)} /> 计算（12
+          月 22 日）。
         </Notice>
         <Notice>数据每小时更新一次。</Notice>
       </Section>
