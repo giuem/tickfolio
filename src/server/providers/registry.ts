@@ -1,4 +1,5 @@
 import { binance } from "./binance";
+import { bitget } from "./bitget";
 import { gate } from "./gate";
 import { ibkr } from "./ibkr";
 import { longbridge } from "./longbridge";
@@ -7,7 +8,15 @@ import { okx } from "./okx";
 import type { PositionProvider } from "./types";
 
 /** 接入新平台只需要写一个文件，再加到这里。页面按这里的顺序列出。 */
-const providers = [binance, gate, ibkr, longbridge, okx, manual] as readonly PositionProvider[];
+const providers = [
+  binance,
+  bitget,
+  gate,
+  ibkr,
+  longbridge,
+  okx,
+  manual,
+] as readonly PositionProvider[];
 
 export function listProviders() {
   return providers;
