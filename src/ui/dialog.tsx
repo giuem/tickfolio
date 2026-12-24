@@ -18,6 +18,8 @@ export function Dialog(props: {
   children?: JSX.Element;
   /** 底部按钮，靠右排列。 */
   actions?: JSX.Element;
+  /** 内容要左右分栏时使用，弹窗更宽。 */
+  wide?: boolean;
 }) {
   return (
     <DialogRoot
@@ -27,7 +29,12 @@ export function Dialog(props: {
       }}
     >
       <DialogBackdrop class="fixed inset-0 bg-scrim" />
-      <DialogContent class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-120 overflow-y-auto rounded-control border border-line bg-raised p-6 text-text outline-none">
+      <DialogContent
+        class={[
+          "fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto rounded-control border border-line bg-raised p-6 text-text outline-none",
+          props.wide ? "max-w-220" : "max-w-120",
+        ]}
+      >
         <DialogTitle class="pr-8 text-title font-semibold">{props.title}</DialogTitle>
         <Show when={props.description}>
           <DialogDescription class="mt-1 text-muted">{props.description}</DialogDescription>

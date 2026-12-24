@@ -75,7 +75,7 @@ export function ConnectDialog(props: {
 }) {
   const [picked, setPicked] = createSignal(untrack(() => props.providers[0]!.id));
   return (
-    <Dialog open onClose={props.onClose} title="添加数据源">
+    <Dialog open onClose={props.onClose} title="添加数据源" wide>
       <div class="mb-6 flex flex-wrap gap-2">
         <For each={props.providers}>
           {(candidate) => (
@@ -92,15 +92,37 @@ export function ConnectDialog(props: {
       </div>
       {/* 按 id 重建：页面数据重新加载时，已经填写的内容要保留。 */}
       <Show when={picked()} keyed>
-        {(id) => (
-          <ConnectForm
-            provider={props.providers.find((candidate) => candidate.id === id)!}
-            accounts={props.accounts}
-            onConnected={props.onClose}
-          />
-        )}
+        {(id) => {
+          const provider = () => props.providers.find((candidate) => candidate.id === id)!;
+          return (
+            <div class="grid gap-6 md:grid-cols-2">
+              {/* 手机上只有一栏，提示排在表单前面。 */}
+              <ConnectTips provider={provider()} />
+              <ConnectForm
+                provider={provider()}
+                accounts={props.accounts}
+                onConnected={props.onClose}
+              />
+            </div>
+          );
+        }}
       </Show>
     </Dialog>
+  );
+}
+
+/** 怎么取得要填写的内容，以及哪些资产不包括在内。 */
+function ConnectTips(props: { provider: ProviderInfo }) {
+  return (
+    <aside
+      aria-label="提示"
+      class="self-start rounded-control bg-sunken p-4 whitespace-pre-line text-muted md:order-last"
+    >
+      {props.provider.help}
+      <Show when={props.provider.auth === "fields"}>
+        <p class="mt-3">填写的内容会加密保存。</p>
+      </Show>
+    </aside>
   );
 }
 
@@ -199,16 +221,12 @@ function ConnectForm(props: {
 
   return (
     <form
-      class="grid gap-4"
+      class="grid content-start gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         void connect();
       }}
     >
-      <p class="whitespace-pre-line text-muted">
-        {props.provider.help}
-        <Show when={props.provider.auth === "fields"}>{"\n"}填写的内容会加密保存。</Show>
-      </p>
       <Show
         when={itemField()}
         fallback={<TextField label="名称" value={name()} onChange={setName} required />}
