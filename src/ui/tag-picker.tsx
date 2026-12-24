@@ -9,11 +9,12 @@ import {
   ComboboxTrigger,
 } from "@ui-sdk/solid/combobox";
 import { For, createMemo, createSignal } from "solid-js";
+import { cleanTagName, lineageOf, TAG_NAME_MAX } from "./tag-tree";
 import { TagLabel } from "./tag-label";
 
 interface Option {
   name: string;
-  color: number;
+  color: string;
 }
 
 const itemClass =
@@ -28,14 +29,14 @@ export function TagPicker(props: {
   value: readonly string[];
   onChange: (value: string[]) => void;
   /** 已有这些标签时，新增的用什么颜色。 */
-  nextColor: (existing: readonly Option[]) => number;
+  nextColor: (existing: readonly Option[]) => string;
 }) {
   const [button, setButton] = createSignal<HTMLButtonElement | null>(null);
   const [query, setQuery] = createSignal("");
-  /** 已有的标签，加上刚新增、还没有保存的。 */
+  /** 已有的标签，加上刚新增、还没有保存的。保存时没有的上级会一起新建，所以也列出来。 */
   const all = createMemo(() => {
     const options = [...props.options];
-    for (const name of props.value) {
+    for (const name of props.value.flatMap(lineageOf)) {
       if (options.some((option) => option.name === name)) continue;
       options.push({ name, color: props.nextColor(options) });
     }
@@ -76,8 +77,8 @@ export function TagPicker(props: {
         <ComboboxInput
           autofocus
           aria-label="查找或新增标签"
-          placeholder="查找，或输入名称新增"
-          maxlength={20}
+          placeholder="查找或新增，用 / 分级"
+          maxlength={TAG_NAME_MAX}
           class="mb-1 w-full border-b border-line bg-transparent px-2 py-1.5 outline-none placeholder:text-muted"
         />
         <ComboboxList>
@@ -96,12 +97,12 @@ export function TagPicker(props: {
           <ComboboxCreate
             class={itemClass}
             onCreate={(text) => {
-              const name = text.trim();
+              const name = cleanTagName(text);
               if (name && !props.value.includes(name)) props.onChange([...props.value, name]);
               setQuery("");
             }}
           >
-            {(state) => <>新增“{state.query.trim()}”</>}
+            {(state) => <>新增“{cleanTagName(state.query)}”</>}
           </ComboboxCreate>
         </ComboboxList>
       </ComboboxContent>

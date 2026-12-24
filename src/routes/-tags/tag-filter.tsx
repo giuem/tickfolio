@@ -1,32 +1,64 @@
 import { Link } from "@tanstack/solid-router";
 import { For, Show } from "solid-js";
+import { isWithin } from "~/ui/tag-tree";
+import type { Tag } from "~/server/portfolio/tags";
 import { TagLabel } from "~/ui/tag-label";
 
 interface Filter {
   tag: number | undefined;
-  tags: { id: number; name: string; color: number }[];
+  tags: Pick<Tag, "id" | "name" | "label" | "color" | "parent">[];
 }
 
-/** 按标签筛选整个页面。没有标签时不显示。 */
+/** 按标签筛选整个页面。选中的标签有下级时，下面多一行可以继续选。没有标签时不显示。 */
 export function TagFilter(props: { filter: Filter }) {
-  const options = () => [{ id: undefined, name: "全部", color: undefined }, ...props.filter.tags];
+  const selected = () => props.filter.tags.find(({ id }) => id === props.filter.tag)?.name;
+  /** 选中的标签，或者它的上级。 */
+  const isActive = (name: string | undefined) => {
+    const current = selected();
+    return name === undefined || current === undefined ? name === current : isWithin(current, name);
+  };
+  const childrenOf = (parent: string | undefined) =>
+    props.filter.tags.filter((tag) => tag.parent === parent);
+  const rows = () => [
+    {
+      parent: undefined,
+      options: [
+        { id: undefined, name: undefined, label: "全部", color: undefined },
+        ...childrenOf(undefined),
+      ],
+    },
+    ...props.filter.tags
+      .filter(({ name }) => isActive(name))
+      .map(({ name }) => ({ parent: name, options: childrenOf(name) }))
+      .filter(({ options }) => options.length > 0),
+  ];
   return (
     <Show when={props.filter.tags.length > 0}>
-      <nav aria-label="按标签筛选" class="mb-4 flex flex-wrap gap-2">
-        <For each={options()} keyed={(option) => option.id}>
-          {(option) => (
-            <Link
-              to="."
-              search={(previous: object) => ({ ...previous, tag: option().id })}
-              resetScroll={false}
-              // aria-current 由 Link 按网址决定，分不清没有筛选的情况。
-              data-selected={props.filter.tag === option().id ? "" : undefined}
-              class="rounded-control border border-line px-2.5 py-0.75 text-control text-muted hover:text-text data-selected:border-accent data-selected:bg-accent-soft data-selected:font-semibold data-selected:text-text"
+      <nav aria-label="按标签筛选" class="mb-4 grid gap-2">
+        <For each={rows()} keyed={(row) => row.parent}>
+          {(row) => (
+            <div
+              role={row().parent ? "group" : undefined}
+              aria-label={row().parent && `${row().parent}的下级`}
+              class="flex flex-wrap gap-2"
             >
-              <Show when={option().color} fallback={option().name}>
-                {(color) => <TagLabel name={option().name} color={color()} />}
-              </Show>
-            </Link>
+              <For each={row().options} keyed={(option) => option.id}>
+                {(option) => (
+                  <Link
+                    to="."
+                    search={(previous: object) => ({ ...previous, tag: option().id })}
+                    resetScroll={false}
+                    // aria-current 由 Link 按网址决定，分不清没有筛选的情况。
+                    data-selected={isActive(option().name) ? "" : undefined}
+                    class="rounded-control border border-line px-2.5 py-0.75 text-control text-muted hover:text-text data-selected:border-accent data-selected:bg-accent-soft data-selected:font-semibold data-selected:text-text"
+                  >
+                    <Show when={option().color} fallback={option().label}>
+                      {(color) => <TagLabel name={option().label} color={color()} />}
+                    </Show>
+                  </Link>
+                )}
+              </For>
+            </div>
           )}
         </For>
       </nav>

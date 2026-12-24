@@ -272,16 +272,18 @@ function SourcesPage() {
             <Button onClick={() => setEditingTag("new")}>新建标签</Button>
           </div>
           <p class="mt-1 text-muted">
-            点上面账户名称下的标签就能修改。各页面可以按标签筛选，投入也可以按标签录入。
+            点上面账户名称下的标签就能修改。各页面可以按标签筛选，投入也可以按标签录入。名称里用 /
+            分级，例如“加密货币/DeFi”，上级包含下级的账户。
           </p>
           <ul class="mt-2 empty:hidden">
             <For each={data().tags} keyed={(tag) => tag.id}>
               {(tag) => (
                 <li class="flex items-baseline justify-between gap-4 border-b border-line py-2.25">
-                  <span>
-                    <TagLabel name={tag().name} color={tag().color} />
+                  <span style={{ "padding-left": `${tag().depth * 1.25}rem` }}>
+                    <TagLabel name={tag().label} color={tag().color} />
                     <span class="ml-2 text-caption text-muted">
-                      {tag().accountIds.map(nameOf).join("、") || "还没有账户"}
+                      {tag().accountIds.map(nameOf).join("、") ||
+                        (tag().scope.length === 0 && "还没有账户")}
                     </span>
                     <Show when={tag().description}>
                       <span class="block text-caption text-muted">{tag().description}</span>

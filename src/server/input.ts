@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { toDay } from "./calendar";
 import { Decimal } from "./decimal";
+import { cleanTagName, TAG_NAME_MAX } from "../ui/tag-tree";
 
 /** 允许带千分位逗号和空格。 */
 export function parseNumber(text: string) {
@@ -15,4 +16,5 @@ export const isPastDay = (day: string) =>
 
 export const PAST_DAY_ERROR = "日期不能晚于今天，也不能早于 2000 年。";
 
-export const tagName = z.string().trim().min(1).max(20);
+/** 包括上级，例如“加密货币/DeFi”。 */
+export const tagName = z.string().transform(cleanTagName).pipe(z.string().min(1).max(TAG_NAME_MAX));

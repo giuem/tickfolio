@@ -92,6 +92,13 @@
       "when": 1798122672947,
       "tag": "0012_unassigned_contributions",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798124205886,
+      "tag": "0013_custom_tag_colors",
+      "breakpoints": true
     }
   ]
 }

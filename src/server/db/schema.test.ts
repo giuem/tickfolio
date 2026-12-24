@@ -92,6 +92,16 @@ test("投入可以算在标签或账户上，也可以都不填，但不能都�
   }
 });
 
+test("标签颜色只能是预设的序号，或者 #rrggbb", async () => {
+  const db = await createTestDb();
+  await db.insert(tags).values([{ name: "预设" }, { name: "自定义", color: "#e0663d" }]);
+  for (const color of ["0", "8", "red", "#E0663D", "#e0663d80"]) {
+    await expect(db.insert(tags).values({ name: color, color })).rejects.toMatchObject(
+      violates("tags_color_is_valid"),
+    );
+  }
+});
+
 test("持仓可以只有金额，但不能数量和金额都没有", async () => {
   const db = await createTestDb();
   const account = await insertAccount(db);

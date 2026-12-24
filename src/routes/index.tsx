@@ -147,7 +147,7 @@ function Content(props: { overview: Overview; now: string }) {
         <Distribution groups={props.overview.groups} />
         <Movers movers={props.overview.movers} />
       </div>
-      <Show when={!props.overview.filter.tag && props.overview.invested.tags.length > 0}>
+      <Show when={props.overview.invested.tags.length > 0}>
         <TagReturns tags={props.overview.invested.tags} />
       </Show>
     </>
@@ -210,9 +210,11 @@ const tagColumns: Column<TagReturn>[] = [
   {
     header: "标签",
     cell: (row) => (
-      <Link to="/" search={{ tag: row().id }} class="text-accent hover:underline">
-        <TagLabel name={row().name} color={row().color} />
-      </Link>
+      <span style={{ "padding-left": `${row().depth * 1.25}rem` }}>
+        <Link to="/" search={{ tag: row().id }} class="text-accent hover:underline">
+          <TagLabel name={row().label} color={row().color} />
+        </Link>
+      </span>
     ),
   },
   { header: "资产", numeric: true, cell: (row) => <Money value={row().value} /> },
@@ -250,7 +252,9 @@ function TagReturns(props: { tags: TagReturn[] }) {
   return (
     <section class="mt-8">
       <h2 class="text-title font-semibold">按标签</h2>
-      <p class="text-caption text-muted">一个账户可以有几个标签，所以相加可能超过总数。</p>
+      <p class="text-caption text-muted">
+        上级包含下级的账户。一个账户可以有几个标签，所以相加可能超过总数。
+      </p>
       <div class="mt-2">
         <Table
           label="各标签的投入和收益"

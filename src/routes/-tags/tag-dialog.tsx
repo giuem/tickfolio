@@ -2,6 +2,7 @@ import { useRouter } from "@tanstack/solid-router";
 import { Show, createSignal, untrack } from "solid-js";
 import { removeTag, submitTag } from "~/server/portfolio/functions";
 import { nextColor, TAG_COLORS } from "~/server/portfolio/tag-colors";
+import { TAG_NAME_MAX } from "~/ui/tag-tree";
 import type { Tag } from "~/server/portfolio/tags";
 import { Button } from "~/ui/button";
 import { ColorPicker } from "~/ui/color-picker";
@@ -58,6 +59,12 @@ export function TagDialog(props: {
           value={name()}
           onChange={setName}
           placeholder="例如 加密货币、美股"
+          maxlength={TAG_NAME_MAX}
+          hint={
+            (props.tag?.tagIds.length ?? 1) > 1
+              ? "用 / 分级。改名后，下级标签会一起改。"
+              : "用 / 分级，例如“加密货币/DeFi”。没有的上级会自动新建。"
+          }
           required
         />
         <ColorPicker label="颜色" options={TAG_COLORS} value={color()} onChange={setColor} />

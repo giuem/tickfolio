@@ -18,7 +18,14 @@ import { TAG_COLORS } from "./tag-colors";
 import { deleteTag, listTags, saveTag } from "./tags";
 
 const id = z.number().int().positive();
-const color = z.number().int().min(1).max(TAG_COLORS.length);
+/** 预设颜色的序号，或者自定义的 #rrggbb。 */
+const color = z.union([
+  z.enum(TAG_COLORS.map(({ value }) => value)),
+  z
+    .string()
+    .toLowerCase()
+    .regex(/^#[0-9a-f]{6}$/),
+]);
 type Outcome = { error?: string };
 
 export const submitTag = createServerFn({ method: "POST" })
@@ -51,9 +58,10 @@ async function loadTargets() {
     ...account,
     since: getProvider(providerId).auth.type === "none" ? undefined : starts.get(account.id),
   }));
-  const tags = (await listTags(db)).map(({ accountIds, ...tag }) => ({
-    ...tag,
-    since: earliest(listed.filter(({ id }) => accountIds.includes(id))),
+  const tags = (await listTags(db)).map(({ id, name, scope }) => ({
+    id,
+    name,
+    since: earliest(listed.filter(({ id }) => scope.includes(id))),
   }));
   return { tags, accounts: listed, since: earliest(listed) };
 }

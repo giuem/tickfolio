@@ -14,7 +14,7 @@ import { lockAccount } from "./stale";
 export interface CashFlowQuery {
   currency: DisplayCurrency;
   limit: number;
-  /** 只看有这个标签的账户，以及录在这个标签上的投入。 */
+  /** 只看有这个标签的账户，以及录在这个标签上的投入，都包括它的下级。 */
   tag?: number;
 }
 
@@ -23,7 +23,7 @@ export interface CashFlowQuery {
  * 合计只算投入和取出的钱，包含全部记录，不只是返回的这些。
  */
 export async function getCashFlows(tx: Transaction, { currency, limit, tag }: CashFlowQuery) {
-  const { tagId, scope, tags } = await resolveTag(tx, tag);
+  const { tag: selected, scope, tags } = await resolveTag(tx, tag);
   const rows = await tx
     .select({
       id: cashFlows.id,
@@ -77,7 +77,7 @@ export async function getCashFlows(tx: Transaction, { currency, limit, tag }: Ca
     if (accountId !== null) return names.get(accountId)!;
     return target === null ? "不指定" : tagNames.get(target)!;
   };
-  const entered = contributionsIn(await listContributions(tx, currency), tagId, scope).map(
+  const entered = contributionsIn(await listContributions(tx, currency), selected).map(
     ({ id, date, value, amount, accountId, tagId: target, note, covers, ...row }) => ({
       key: `manual/${id}`,
       target: { contribution: id } as FlowTarget,
@@ -111,7 +111,7 @@ export async function getCashFlows(tx: Transaction, { currency, limit, tag }: Ca
     else withdrawals = withdrawals.plus(amount);
   }
   return {
-    filter: { tag: tagId, tags },
+    filter: { tag: selected?.id, tags },
     deposits,
     /** 负数。 */
     withdrawals,

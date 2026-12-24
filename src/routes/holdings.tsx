@@ -27,9 +27,9 @@ const loadHoldings = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const { filter, holdings } = await readConsistently(getDb(), async (tx) => {
-      const { tagId, scope, tags } = await resolveTag(tx, data.tag);
+      const { tag, scope, tags } = await resolveTag(tx, data.tag);
       return {
-        filter: { tag: tagId, tags },
+        filter: { tag: tag?.id, tags },
         holdings: await getHoldings(tx, settings.currency, scope),
       };
     });

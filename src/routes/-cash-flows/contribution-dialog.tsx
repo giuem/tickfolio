@@ -26,8 +26,8 @@ const periods = [
 ] as const;
 const targetHints: Record<string, string> = {
   none: "只计入总投入，不算在任何标签上。",
-  tag: "计入总投入和这个标签。",
-  account: "计入总投入，以及这个账户的每个标签。",
+  tag: "计入总投入、这个标签和它的上级，不计入下级。",
+  account: "计入总投入，以及这个账户的每个标签和它们的上级。",
 };
 const currencyNames: Record<ContributionCurrency, string> = {
   CNY: "人民币",

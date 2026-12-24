@@ -17,7 +17,7 @@ import { inScope, resolveTag, type Scope } from "./scope";
 export interface OverviewQuery {
   currency: DisplayCurrency;
   range: Range;
-  /** 只看有这个标签的账户。 */
+  /** 只看有这个标签或它的下级的账户。 */
   tag?: number;
 }
 
@@ -41,8 +41,8 @@ export function getOverview(
   return readConsistently(db, async (tx) => {
     const now = new Date();
     const freshness = await getFreshness(tx, findProvider, now);
-    const { tagId, scope, tags } = await resolveTag(tx, tag);
-    const filter = { tag: tagId, tags };
+    const { tag: selected, scope, tags } = await resolveTag(tx, tag);
+    const filter = { tag: selected?.id, tags };
     const { through, total, groups, movers } = await getHoldings(tx, currency, scope);
     const performance = await getPerformance(tx, currency, baselineOf(range, through), scope);
     if (!performance) {
@@ -55,7 +55,7 @@ export function getOverview(
     return {
       state: "ready" as const,
       filter,
-      invested: await getInvested(tx, currency, { through, tagId, scope }),
+      invested: await getInvested(tx, currency, { through, tag: selected }),
       /** 每日数据还没有算到今天时，算到了哪天。 */
       behind: through < toDay(now) ? through : null,
       total,

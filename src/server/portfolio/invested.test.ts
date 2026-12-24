@@ -28,7 +28,7 @@ const flowsOf = async ({ db }: Portfolio, tag?: number) =>
   });
 
 async function createTag({ db }: Portfolio, name: string, accountIds: number[]) {
-  expect(await saveTag(db, { name, color: 1, description: "" })).toBeUndefined();
+  expect(await saveTag(db, { name, color: "1", description: "" })).toBeUndefined();
   const all = await listTags(db);
   for (const accountId of accountIds) {
     const current = all.filter((tag) => tag.accountIds.includes(accountId));
@@ -239,12 +239,12 @@ test("投入按录入那天的汇率换算，每种货币都满足投入 + 已�
 
 test("标签不能重名，还有投入时不能删除", async () => {
   const { portfolio, db, binance, crypto } = await setup();
-  const values = { color: 3, description: "交易所和钱包" };
+  const values = { color: "3", description: "交易所和钱包" };
   expect(await saveTag(db, { ...values, name: "美股" })).toContain("同名");
   expect(await saveTag(db, { ...values, id: crypto, name: "美股" })).toContain("同名");
   expect(await saveTag(db, { ...values, id: 999, name: "没有" })).toContain("已经删除");
   expect(await saveTag(db, { ...values, id: crypto, name: "币圈" })).toBeUndefined();
-  expect((await listTags(db))[0]).toEqual({
+  expect((await listTags(db))[0]).toMatchObject({
     ...values,
     id: crypto,
     name: "币圈",
@@ -266,13 +266,84 @@ test("设置账户的标签时，顺便新建还没有的，用得最少的颜�
   const read = async () =>
     (await listTags(db)).map(({ name, color, accountIds }) => [name, color, accountIds]);
   expect(await read()).toEqual([
-    ["加密货币", 1, [binance.id]],
-    ["美股", 1, [longbridge.id]],
-    ["长期", 2, [binance.id]],
-    ["稳健", 3, [binance.id]],
+    ["加密货币", "1", [binance.id]],
+    ["美股", "1", [longbridge.id]],
+    ["长期", "2", [binance.id]],
+    ["稳健", "3", [binance.id]],
   ]);
   // 去掉的标签仍然保留，其他账户不受影响。
   await setAccountTags(db, binance.id, []);
   expect((await listTags(db)).find(({ id }) => id === crypto)!.accountIds).toEqual([]);
-  expect((await read())[1]).toEqual(["美股", 1, [longbridge.id]]);
+  expect((await read())[1]).toEqual(["美股", "1", [longbridge.id]]);
+});
+
+test("上级标签包含下级的账户和投入，下级不包含上级的", async () => {
+  const { portfolio, db, binance, longbridge } = await setup();
+  await setAccountTags(db, binance.id, ["投资", "投资/加密货币/现货"]);
+  await setAccountTags(db, longbridge.id, ["投资/美股"]);
+  const find = async (name: string) => (await listTags(db)).find((tag) => tag.name === name)!;
+  const [root, coins, spot, stocks] = [
+    await find("投资"),
+    await find("投资/加密货币"),
+    await find("投资/加密货币/现货"),
+    await find("投资/美股"),
+  ];
+  expect(root).toMatchObject({ accountIds: [binance.id], scope: [binance.id, longbridge.id] });
+  // 中间一级是自动新建的，自己没有账户。
+  expect(coins).toMatchObject({ depth: 1, accountIds: [], scope: [binance.id] });
+
+  const row = { date: "2026-01-01", currency: "USD" };
+  await db.insert(contributions).values([
+    { ...row, amount: "1000", tagId: root.id },
+    { ...row, amount: "50000", tagId: spot.id },
+    { ...row, amount: "7000", accountId: longbridge.id },
+  ]);
+  const { invested } = await overviewOf(portfolio);
+  const rowsOf = (tags: typeof invested.tags) =>
+    tags.map(({ label, depth, invested, value }) => [label, depth, invested, value]);
+  expect(rowsOf(invested.tags)).toEqual([
+    ["投资", 0, "58000", "101000"],
+    ["加密货币", 1, "50000", "90000"],
+    ["现货", 2, "50000", "90000"],
+    ["美股", 1, "7000", "11000"],
+  ]);
+
+  // 筛选上级时，同一个账户只算一次，并列出各个下级。
+  const filtered = await overviewOf(portfolio, { tag: root.id });
+  expect(filtered.total.value).toBe("101000");
+  expect(filtered.invested.invested).toBe("58000");
+  expect(rowsOf(filtered.invested.tags)).toEqual([
+    ["加密货币", 0, "50000", "90000"],
+    ["现货", 1, "50000", "90000"],
+    ["美股", 0, "7000", "11000"],
+  ]);
+  expect((await overviewOf(portfolio, { tag: stocks.id })).invested.tags).toEqual([]);
+  expect((await flowsOf(portfolio, root.id)).net).toBe("58000");
+  expect((await flowsOf(portfolio, coins.id)).net).toBe("50000");
+});
+
+test("上级改名时下级一起改，还有下级时不能删除", async () => {
+  const { db, binance, crypto } = await setup();
+  await setAccountTags(db, binance.id, ["加密货币/DeFi/借贷"]);
+  const values = { color: "1", description: "" };
+  const names = async () => (await listTags(db)).map(({ name }) => name);
+
+  expect(await saveTag(db, { ...values, id: crypto, name: "加密货币/币圈" })).toContain("自己下面");
+  expect(await deleteTag(db, crypto)).toContain("2 个标签");
+  // 移到还没有的上级下面，上级自动新建。
+  expect(await saveTag(db, { ...values, id: crypto, name: "投资/币圈" })).toBeUndefined();
+  expect(await names()).toEqual([
+    "美股",
+    "投资",
+    "投资/币圈",
+    "投资/币圈/DeFi",
+    "投资/币圈/DeFi/借贷",
+  ]);
+  const lending = (await listTags(db)).at(-1)!;
+  expect(lending.accountIds).toEqual([binance.id]);
+  const long = "长".repeat(45);
+  expect(await saveTag(db, { ...values, id: crypto, name: long })).toContain("太长");
+  // 不同上级下面可以有同样的名称。
+  expect(await saveTag(db, { ...values, name: "美股/DeFi" })).toBeUndefined();
+  expect(await deleteTag(db, lending.id)).toBeUndefined();
 });
