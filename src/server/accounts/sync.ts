@@ -69,6 +69,8 @@ async function save(
     .update(accounts)
     .set({
       ...planNextSync(account!, provider.schedule, now),
+      // 凭证又能用了，例如用户在平台上改好了权限。更新期间停用的保持停用。
+      status: sql`case when ${accounts.status} = 'disabled' then ${accounts.status} else 'active' end`,
       lastSuccessAt: now,
       lastError: null,
       lastErrorAt: null,
@@ -160,7 +162,7 @@ export async function loadCredentials(
   });
 }
 
-/** 记下失败的原因，并安排下次什么时候再试。凭证失效时不再重试，等用户重新连接。 */
+/** 记下失败的原因，并安排下次什么时候再试。凭证失效时不再自动重试，等用户手动更新或重新连接。 */
 export async function recordFailure(
   { db, findProvider }: SyncDeps,
   account: typeof accounts.$inferSelect,

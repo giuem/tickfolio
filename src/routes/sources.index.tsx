@@ -64,6 +64,11 @@ function SourcesPage() {
     data().accounts.some((source) => !source.isManual && source.status === "active");
   const providerOf = (source: Source) =>
     data().providers.find((provider) => provider.id === source.providerId)!;
+  /** 平台授权失效后只能重新授权。API key 可能只是改了权限，所以可以用原来的再试。 */
+  const canSync = (source: Source) =>
+    source.status === "active"
+      ? !source.isManual
+      : source.status === "reauth_required" && providerOf(source).auth === "fields";
   const selected = (dialog: Opened["dialog"]) => {
     const current = opened();
     return current?.dialog === dialog && data().accounts.find(({ id }) => id === current.id);
@@ -139,7 +144,7 @@ function SourcesPage() {
               查看
             </Link>
           </Show>
-          <Show when={!row().isManual && row().status === "active"}>
+          <Show when={canSync(row())}>
             <Button variant="text" disabled={row().busy === "syncing"} onClick={() => sync(row())}>
               更新
             </Button>
@@ -201,7 +206,14 @@ function SourcesPage() {
             <Notice
               action={
                 <Show when={source().status === "reauth_required"}>
-                  <Button onClick={() => reconnect(source())}>重新连接</Button>
+                  <span class="flex gap-2">
+                    <Show when={canSync(source())}>
+                      <Button disabled={source().busy === "syncing"} onClick={() => sync(source())}>
+                        更新
+                      </Button>
+                    </Show>
+                    <Button onClick={() => reconnect(source())}>重新连接</Button>
+                  </span>
                 </Show>
               }
             >
@@ -210,6 +222,9 @@ function SourcesPage() {
                 {source().status === "reauth_required" ? "需要重新连接。" : "更新失败。"}
               </b>
               {source().lastError}
+              <Show when={source().status === "reauth_required" && canSync(source())}>
+                在平台上改好权限后，点“更新”就行，不用重新填写。
+              </Show>
               <Show when={source().lastSuccessAt}>
                 {(at) => (
                   <>

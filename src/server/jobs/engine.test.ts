@@ -6,7 +6,7 @@ import { expect, onTestFinished, test, vi } from "vite-plus/test";
 import { connectAccount, type SyncDeps } from "../accounts/sync";
 import { accounts, snapshots } from "../db/schema";
 import { createTestDatabase } from "../db/testing";
-import { RateLimitedError } from "../providers/errors";
+import { CredentialsError, RateLimitedError } from "../providers/errors";
 import { createMemoryProvider, replay } from "../providers/testing";
 import { JobEngine } from "./engine";
 
@@ -66,6 +66,46 @@ test("到时间的账户自动更新，没到时间和停用的不更新", async
   expect(state.calls).toBe(1);
   await engine.enqueueDue();
   expect((await engine.syncingAccounts()).size).toBe(0);
+});
+
+test("凭证失效后不自动更新，改好权限后手动更新就能用原来的 key 恢复", async () => {
+  const { db, id, state, start, unblock, idle, countSnapshots } = await setup();
+  const read = async () => (await db.select().from(accounts).where(eq(accounts.id, id)))[0]!;
+  const engine = await start();
+  await unblock();
+  state.failWith = new CredentialsError("没有读取权限。");
+  for (const calls of [1, 2]) {
+    expect(await engine.requestSync(id)).toEqual({ state: "syncing" });
+    await idle(engine);
+    expect(state.calls).toBe(calls);
+    expect(await read()).toMatchObject({ status: "reauth_required", nextSyncAt: null });
+  }
+
+  state.failWith = undefined;
+  expect(await engine.requestSync(id)).toEqual({ state: "syncing" });
+  await idle(engine);
+  expect(await read()).toMatchObject({
+    status: "active",
+    lastError: null,
+    nextSyncAt: expect.any(Date),
+  });
+  expect(await countSnapshots()).toBe(2);
+});
+
+test("停用的账户不能手动更新，更新期间停用的保持停用", async () => {
+  const { db, id, state, start, unblock, idle } = await setup();
+  const disable = () => db.update(accounts).set({ status: "disabled" }).where(eq(accounts.id, id));
+  const engine = await start();
+  await unblock();
+  state.beforeReply = async () => {
+    await disable();
+  };
+  await engine.requestSync(id);
+  await idle(engine);
+  expect(state.calls).toBe(1);
+  expect((await db.select().from(accounts))[0]!.status).toBe("disabled");
+  await unblock();
+  expect(await engine.requestSync(id)).toEqual({ state: "unavailable" });
 });
 
 test("手动更新遵守最短间隔和平台的限流时间", async () => {

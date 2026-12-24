@@ -1,4 +1,4 @@
-/** 凭证失效。停止重试，等用户重新连接。 */
+/** 凭证失效。停止自动重试，等用户手动更新或重新连接。 */
 export class CredentialsError extends Error {
   readonly kind = "credentials";
 }

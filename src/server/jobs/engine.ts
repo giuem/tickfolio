@@ -131,7 +131,7 @@ export class JobEngine {
 
   async #sync(accountId: number, signal: AbortSignal) {
     const account = await this.#findAccount(accountId);
-    if (account?.status !== "active" || !this.#canSync(account) || isBlocked(account)) return;
+    if (!account || !this.#canSync(account) || isBlocked(account)) return;
     const error = await syncAccount({ ...this.#deps, signal }, accountId);
     signal.throwIfAborted();
     if (!error) await this.settleAccount(accountId);
@@ -143,8 +143,9 @@ export class JobEngine {
     return account;
   }
 
-  #canSync({ providerId }: { providerId: string }) {
-    return this.#deps.findProvider(providerId).auth.type !== "none";
+  /** 凭证失效的也可以手动更新：在平台上改好权限以后，原来的 key 就能用。 */
+  #canSync({ providerId, status }: Pick<typeof accounts.$inferSelect, "providerId" | "status">) {
+    return status !== "disabled" && this.#deps.findProvider(providerId).auth.type !== "none";
   }
 
   async #enqueue(accountId: number) {
@@ -164,7 +165,7 @@ export class JobEngine {
   async requestSync(accountId: number): Promise<SyncRequest> {
     if ((await this.syncingAccounts()).has(accountId)) return { state: "syncing" };
     const account = await this.#findAccount(accountId);
-    if (account?.status !== "active" || !this.#canSync(account)) return { state: "unavailable" };
+    if (!account || !this.#canSync(account)) return { state: "unavailable" };
     if (isBlocked(account)) return { state: "too_soon", retryAt: account.blockedUntil };
     await this.#enqueue(accountId);
     return { state: "syncing" };
