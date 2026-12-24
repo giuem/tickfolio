@@ -1,7 +1,7 @@
-import { addDays, startOfDay } from "../../calendar";
+import { addDays, startOfDay, toDay } from "../../calendar";
 import { sessionDate } from "../../prices/sessions";
 import type { HistoryDay } from "../types";
-import { downloadReport, type FlexContext, type ReportRange } from "./flex";
+import { downloadReport, NoReportError, type FlexContext, type ReportRange } from "./flex";
 import { readReport, settledAt } from "./report";
 
 /** 一份报表最长 365 天，包含两端。 */
@@ -9,6 +9,24 @@ const MAX_SPAN = 365;
 
 const load = async (ctx: FlexContext, range: ReportRange) =>
   readReport(await downloadReport(ctx, range), range);
+
+/** 一段一段往前取，直到没有更早的净值。每段大约要 15 秒。 */
+export async function findEarliest(ctx: FlexContext, before: Date) {
+  let earliest: string | undefined;
+  for (let newer = sessionDate("US", before); ; newer = earliest) {
+    const from = addDays(newer, 1 - MAX_SPAN);
+    let first: string | undefined;
+    try {
+      first = (await load(ctx, { from, to: newer })).days[0];
+    } catch (error) {
+      // 第一段就没有报表时，说明有别的问题。
+      if (!earliest || !(error instanceof NoReportError)) throw error;
+    }
+    if (!first || first >= newer) break;
+    earliest = first;
+  }
+  return earliest && toDay(settledAt(earliest));
+}
 
 /**
  * 从新到旧，逐日取回历史持仓。

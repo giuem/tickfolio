@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
-import { expect, test } from "vite-plus/test";
+import { describe, expect, test, vi } from "vite-plus/test";
+import { toDay } from "../calendar";
 import { CredentialsError, RateLimitedError, TemporaryError } from "./errors";
 import { longbridge } from "./longbridge";
-import { createContext, describeProvider, replay, type Replies } from "./testing";
-import type { ProviderPosition } from "./types";
+import { createContext, describeProvider, replay, summarize, type Replies } from "./testing";
+import type { HistoryDay, ProviderPosition } from "./types";
+
+/** 补历史时每份结单之间要等一会儿，测试里不真的等。 */
+vi.mock("node:timers/promises", () => ({
+  setTimeout: async (_delay: number, _value: unknown, { signal }: { signal: AbortSignal }) =>
+    signal.throwIfAborted(),
+}));
 
 const auth = longbridge.auth as Extract<typeof longbridge.auth, { type: "oauth" }>;
 const credentials = {
@@ -358,6 +365,262 @@ test("同一秒的流水超过上限时报错，不返回部分结果", async ()
   await expect(load("2026-12-08T00:00:00Z", "2026-12-08T00:00:00Z")).rejects.toThrow(
     "没有返回完整的资金流水",
   );
+});
+
+describe("用日结单补历史", () => {
+  type Holding = [id: string, type: string, begin: string, end: string, price: string];
+
+  /** 字段照抄真实的结单，只保留用到的。美元兑港元固定为 7.8。 */
+  function statementOf(usd: [begin: string, end: string], holdings: Holding[], total?: string) {
+    const rows = holdings.map(
+      ([CounterId, EquityTypeCode, BeginQuantity, LedgerQuantity, price]) => {
+        const Multiplier = EquityTypeCode === "OP" ? "100" : "1";
+        return {
+          CounterId,
+          EquityTypeCode,
+          NameZh: `名称 ${CounterId}`,
+          NameEn: "",
+          CurrencyCode: CounterId.includes("/HK/") ? "HKD" : "USD",
+          BeginQuantity,
+          LedgerQuantity,
+          Multiplier,
+          ClosePrice: price,
+          MarketValue: String(Number(LedgerQuantity) * Number(price) * Number(Multiplier)),
+        };
+      },
+    );
+    const worth = rows.reduce(
+      (sum, row) => sum + Number(row.MarketValue) * (row.CurrencyCode === "USD" ? 7.8 : 1),
+      Number(usd[1]) * 7.8,
+    );
+    return {
+      Asset: { Currency: "HKD", Total: total ?? worth.toFixed(2) },
+      AccountBalanceSum: {
+        AccountBalances: [
+          { CurrencyCode: "USD", BeginAmount: usd[0], LedgerAmount: usd[1], Rate: "7.8" },
+        ],
+      },
+      EquityHoldingSums: [{ EquityHoldings: rows }],
+      // 较早的结单用 null 表示没有内容。
+      BondEquityHoldingSums: null,
+    };
+  }
+
+  type Statements = Record<string, ReturnType<typeof statementOf> | "pdf">;
+
+  async function read(
+    statements: Statements,
+    { since, before, rows = [] }: { since: string; before: string; rows?: unknown[] },
+  ) {
+    const headers: Headers[] = [];
+    const fetchMock = async (input: URL | RequestInfo, init: RequestInit = {}) => {
+      const url = new URL(input as string);
+      if (url.host === "files.example.com") {
+        headers.push(new Headers(init.headers));
+        return Response.json(statements[url.pathname.slice(1)]);
+      }
+      if (url.pathname === "/v1/asset/cashflow") return Response.json(ok({ list: rows }));
+      if (url.pathname === "/v1/statement/download") {
+        return Response.json(
+          ok({ url: `https://files.example.com/${url.searchParams.get("file_key")}` }),
+        );
+      }
+      const start = url.searchParams.get("start_date")!;
+      const items = Object.entries(statements)
+        .map(([day, content]) => ({
+          dt: Number(day.replaceAll("-", "")),
+          file_key: content === "pdf" ? "" : day,
+        }))
+        .filter(({ dt }) => dt >= Number(start));
+      // 一次只给两条，检查有没有取完。
+      return Response.json(ok({ list: items.slice(0, 2) }));
+    };
+    const found: HistoryDay[] = [];
+    const ctx = createContext(credentials, fetchMock as typeof fetch);
+    const run = async () => {
+      for await (const day of longbridge.history!.fetch(ctx, { since, before: new Date(before) })) {
+        found.push(day);
+      }
+    };
+    const error = await run().catch((cause: unknown) => cause as Error);
+    const earliest = await longbridge.history!.earliest(ctx, new Date(before));
+    return { found, error, headers, earliest, days: found.map(({ takenAt }) => toDay(takenAt)) };
+  }
+
+  const AAPL = "ST/US/AAPL";
+  // 12 月 17 日是周四。
+  const statements: Statements = {
+    "2026-12-11": "pdf",
+    "2026-12-14": statementOf(["0", "1000"], [[AAPL, "ST", "0", "5", "200"]]),
+    "2026-12-17": statementOf(["1000", "600"], [[AAPL, "ST", "5", "7", "210"]]),
+    "2026-12-22": statementOf(["600", "900"], [[AAPL, "ST", "7", "7", "220"]]),
+  };
+  const before = "2026-12-23T15:30:00Z";
+
+  test("每个工作日一份，没有结单的日子沿用前一份，补到能读取的最早一天", async () => {
+    const { found, error, days, headers } = await read(statements, { since: "2026-01-01", before });
+    expect(error).toBeUndefined();
+    expect(days).toEqual([
+      "2026-12-22",
+      "2026-12-21",
+      "2026-12-18",
+      "2026-12-17",
+      "2026-12-16",
+      "2026-12-15",
+      "2026-12-14",
+    ]);
+    expect(found.map(({ positions }) => summarize(positions)["stock:AAPL"])).toEqual([
+      "7",
+      "7",
+      "7",
+      "7",
+      "5",
+      "5",
+      "5",
+    ]);
+    expect(found[0]!.takenAt).toEqual(new Date("2026-12-22T09:00:00Z"));
+    // 结单文件在别的域名，不能带上令牌。
+    expect(headers).toHaveLength(3);
+    for (const sent of headers) expect(sent.get("authorization")).toBeNull();
+  });
+
+  test("只补中间缺的一天时，用更早的结单得出当天的持仓", async () => {
+    const { found, days } = await read(statements, {
+      since: "2026-12-16",
+      before: "2026-12-17T09:00:00Z",
+    });
+    expect(days).toEqual(["2026-12-16"]);
+    expect(summarize(found[0]!.positions)).toEqual({ "cash:USD": "1000", "stock:AAPL": "5" });
+  });
+
+  test("充提以 17 点分界，每笔正好归到一天", async () => {
+    const at = (time: string) => Date.parse(time) / 1000;
+    const { found } = await read(statements, {
+      since: "2026-12-14",
+      before,
+      rows: [
+        flowRow("Deposit Cash", "5", at("2026-12-23T03:00:00Z")),
+        flowRow("Cash Withdrawal", "-4", at("2026-12-17T09:00:01Z")),
+        flowRow("Deposit Cash", "3", at("2026-12-17T09:00:00Z")),
+        flowRow("Cash Dividend", "2", at("2026-12-16T03:00:00Z")),
+        flowRow("Deposit Cash", "1", at("2026-12-14T03:00:00Z")),
+      ],
+    });
+    const flows = found.flatMap(({ takenAt, cashFlows }) =>
+      cashFlows.map(({ amount }) => [toDay(takenAt), amount.toString()]),
+    );
+    // 最早一天的入金已经在当天的持仓里。
+    expect(flows).toEqual([
+      ["2026-12-22", "5"],
+      ["2026-12-17", "-4"],
+      ["2026-12-16", "3"],
+    ]);
+  });
+
+  test("期权乘以合约乘数，货币基金算成现金，只有当天的结单带单价", async () => {
+    const holdings: Holding[] = [
+      ["OP/US/AAPL261218C250000", "OP", "0", "-2", "1.5"],
+      ["ETF/HK/3121", "ST", "0", "100", "5"],
+      ["ST/US/BRK.B", "ST", "0", "1", "500"],
+      ["UT/FD/HK0000478872", "MMF", "0", "10", "12"],
+      ["UT/FD/HK0000447943", "FD", "0", "5", "12.5"],
+    ];
+    const { found } = await read(
+      { "2026-12-21": statementOf(["0", "1000"], holdings) },
+      { since: "2026-12-01", before },
+    );
+    expect(found).toHaveLength(2);
+    for (const { positions } of found) {
+      expect(summarize(positions)).toEqual({
+        "cash:USD": "1120",
+        "option:AAPL261218C00250000": "-200",
+        "stock:03121": "100",
+        "stock:BRK.B": "1",
+        "fund:HK0000447943": "5",
+      });
+    }
+    const pricesOf = ({ positions }: HistoryDay) =>
+      positions.flatMap((item) => ("price" in item && item.price ? [item.price.toString()] : []));
+    expect(found.map(pricesOf)).toEqual([[], ["1.5", "12.5"]]);
+  });
+
+  test("申购新股时扣走的钱仍然算资产，中签后不再加", async () => {
+    const at = (time: string) => Date.parse(time) / 1000;
+    const { found } = await read(statements, {
+      since: "2026-12-14",
+      before,
+      rows: [
+        flowRow("IPO Allotted Amount(Dr)", "-10", at("2026-12-17T10:13:00Z")),
+        flowRow("IPO Subscription Amount(Cr)", "1000", at("2026-12-17T10:13:00Z")),
+        flowRow("IPO Financing Amount(DR)", "-900", at("2026-12-17T10:13:00Z")),
+        flowRow("IPO Handling Fee", "-1", at("2026-12-15T04:00:00Z")),
+        flowRow("IPO Financing Amount(CR)", "900", at("2026-12-15T04:00:00Z")),
+        flowRow("IPO Subscription Amount(Dr)", "-1000", at("2026-12-15T04:00:00Z")),
+      ],
+    });
+    const locked = found.map(({ takenAt, positions }) => [
+      toDay(takenAt),
+      summarize(positions)["cash:HKD"] ?? "0",
+    ]);
+    expect(locked).toEqual([
+      ["2026-12-22", "0"],
+      ["2026-12-21", "0"],
+      ["2026-12-18", "0"],
+      ["2026-12-17", "100"],
+      ["2026-12-16", "100"],
+      ["2026-12-15", "100"],
+      ["2026-12-14", "0"],
+    ]);
+  });
+
+  test.each([
+    [
+      "前后接不上",
+      { ...statements, "2026-12-17": statementOf(["999", "600"], [[AAPL, "ST", "5", "7", "210"]]) },
+      "2026-12-14 和 2026-12-17 的日结单接不上",
+      ["2026-12-22", "2026-12-21", "2026-12-18", "2026-12-17"],
+    ],
+    [
+      "中间的结单还不能下载",
+      { ...statements, "2026-12-17": "pdf" as const },
+      "2026-12-17 的日结单还不能下载",
+      // 之后两天沿用的就是这份结单，所以也不能给出。
+      ["2026-12-22"],
+    ],
+    [
+      "总资产对不上",
+      {
+        ...statements,
+        "2026-12-17": statementOf(["1000", "600"], [[AAPL, "ST", "5", "7", "210"]], "1"),
+      },
+      "各项资产加起来和总资产不一致",
+      ["2026-12-22"],
+    ],
+    [
+      "有不认识的资产",
+      { "2026-12-22": statementOf(["0", "0"], [["XX/US/ABC", "XX", "0", "1", "1"]]) },
+      "无法识别长桥日结单里的 XX/US/ABC",
+      [],
+    ],
+  ])("%s时停下，不给出可能有错的日子", async (_, broken, message, expected) => {
+    const { error, days } = await read(broken as Statements, { since: "2026-12-14", before });
+    expect(error).toBeInstanceOf(TemporaryError);
+    expect(error!.message).toContain(message);
+    expect(days).toEqual(expected);
+  });
+
+  test("最早能补到第一份可以读取的结单", async () => {
+    const options = { since: "2026-12-22", before };
+    expect((await read(statements, options)).earliest).toBe("2026-12-14");
+    expect((await read({ "2026-12-11": "pdf" }, options)).earliest).toBeUndefined();
+  });
+
+  test("没有可以读取的结单时正常结束", async () => {
+    expect(await read({ "2026-12-11": "pdf" }, { since: "2026-01-01", before })).toMatchObject({
+      found: [],
+      error: undefined,
+    });
+  });
 });
 
 const TOKEN = `POST ${API}/oauth2/token`;

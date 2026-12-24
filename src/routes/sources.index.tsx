@@ -423,6 +423,7 @@ function caption(source: Source) {
     name !== providerName && !hasAddress && providerName,
     status === "disabled" && "已停用",
     isBackfilling(source) && history.since && `正在补历史，已到 ${formatDate(history.since)}`,
+    !isBackfilling(source) && history.missing.length > 0 && `中间缺 ${history.missing.length} 天`,
   ];
   return parts.filter(Boolean).join(" · ");
 }

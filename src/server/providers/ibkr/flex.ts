@@ -31,6 +31,9 @@ const rejections: Record<string, string> = {
 /** 官方说明为“稍后再试”的错误：报表还在生成，或者当天的数据还没有准备好。 */
 const notReady = new Set(["1001", "1004", "1005", "1006", "1007", "1008", "1009", "1019", "1021"]);
 
+/** 平台没有这段时间的报表，例如早于开户。 */
+export class NoReportError extends TemporaryError {}
+
 const after = (delay: number) => new Date(Date.now() + delay);
 
 export type FlexContext = Pick<
@@ -73,7 +76,7 @@ async function call(ctx: FlexContext, endpoint: string, params: Record<string, s
   if (code === "1025") {
     throw new RateLimitedError("失败次数过多，IBKR 暂时拒绝了所有请求。", after(LOCKOUT));
   }
-  if (code === "1003") throw new TemporaryError("IBKR 没有这段时间的报表（1003）。");
+  if (code === "1003") throw new NoReportError("IBKR 没有这段时间的报表（1003）。");
   throw new TemporaryError(`IBKR 返回了错误 ${code}。`);
 }
 

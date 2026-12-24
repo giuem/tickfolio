@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
-import { dueBackfills, requestBackfill, runBackfill, stopBackfill } from "../../accounts/backfill";
+import {
+  dueBackfills,
+  findGaps,
+  requestBackfill,
+  runBackfill,
+  stopBackfill,
+} from "../../accounts/backfill";
 import { connectAccount, reconnectAccount, syncAccount, type SyncDeps } from "../../accounts/sync";
 import { addDays, toDay } from "../../calendar";
 import {
@@ -11,6 +17,7 @@ import {
   dailyValues,
   fxRates,
   instruments,
+  prices,
   snapshots,
 } from "../../db/schema";
 import { createTestDb } from "../../db/testing";
@@ -232,6 +239,32 @@ describe("逐日取回", () => {
     expect(toDay((await read()).at(-1)!.takenAt)).toBe("2026-12-17");
   });
 
+  test("查出最早能补到哪天，正好补到那天为止", async () => {
+    start();
+    const days = simulate("2025-06-02", "2026-12-23");
+    const ctx = createContext(newCredentials(), createIbkr(days).fetch);
+    const earliest = await ibkr.history!.earliest(ctx, settledAt("2026-12-23"));
+    // 纽约收盘时，北京已经是第二天。
+    expect(earliest).toBe("2025-06-03");
+    const { read } = await collect(days, earliest!, "2026-12-23");
+    expect(toDay((await read()).at(-1)!.takenAt)).toBe(earliest);
+  });
+
+  test("开户以前没有报表时，以最早的净值为准；一开始就没有报表时报错", async () => {
+    start();
+    // 开户那天正好在第一段的开头，所以还要再往前查一段。
+    const server = createIbkr(simulate("2025-12-24", "2026-12-23"));
+    server.state.failWith = ({ from }) => (from < "2025-12-24" ? "1003" : undefined);
+    const find = () =>
+      ibkr.history!.earliest(
+        createContext(newCredentials(), server.fetch),
+        settledAt("2026-12-23"),
+      );
+    expect(await find()).toBe("2025-12-25");
+    server.state.failWith = () => "1003";
+    await expect(find()).rejects.toThrow("没有这段时间的报表");
+  });
+
   test("平台没有按要求的日期返回时报错，不会把别的日子当成历史", async () => {
     start();
     const { read, found, state } = await collect(
@@ -417,6 +450,84 @@ describe("补历史", () => {
       { pricesSince: null, nextPriceAt: null },
       { pricesSince: null, nextPriceAt: null },
     ]);
+  });
+
+  test("服务停了几天时，能找出中间缺的日子，只重新取这几天", async () => {
+    // 12 月 8 日休市，没有报表，也没有收盘价。
+    const days = simulate(FIRST, LAST).filter(({ date }) => date !== "2026-12-08");
+    const whole = await setup(days, "2026-12-01");
+    const gapped = await setup(days, "2026-12-01");
+    const online = days.filter(({ date }) => date > "2026-12-01");
+    const offline = ["2026-12-04", "2026-12-07", "2026-12-09", "2026-12-16"];
+    for (const { db, deps, id, goTo } of [whole, gapped]) {
+      for (const { date } of online) {
+        if (db === gapped.db && offline.includes(date)) continue;
+        goTo(date);
+        expect(await syncAccount(deps, id)).toBeUndefined();
+      }
+      const [stock] = await db.select().from(instruments).where(eq(instruments.symbol, "AAPL"));
+      await db
+        .insert(prices)
+        .values(
+          days.map(({ date, price }) => ({
+            instrumentId: stock!.id,
+            date: toDay(settledAt(date)),
+            price: price.toString(),
+            currency: "USD",
+            source: "test",
+            asOf: settledAt(date),
+          })),
+        )
+        .onConflictDoNothing();
+      await recomputeStale(deps);
+    }
+    const { db, server, id, backfill } = gapped;
+    const missing = async () => (await findGaps(db, id, ibkr)).flatMap((gap) => gap.days);
+    expect(await findGaps(whole.db, whole.id, ibkr)).toEqual([]);
+    // 纽约收盘时，北京已经是第二天。
+    expect(await missing()).toEqual(["2026-12-05", "2026-12-08", "2026-12-10", "2026-12-17"]);
+
+    server.ranges.length = 0;
+    await requestBackfill(db, id, await startOf(db));
+    await backfill();
+    const single = server.ranges.filter(({ from, to }) => from === to).map(({ to }) => to);
+    expect(single).toEqual(offline.toReversed());
+    expect(await missing()).toEqual([]);
+    expect((await db.select().from(backfills))[0]!.finishedAt).not.toBeNull();
+    await recomputeStale(gapped.deps);
+    expect(await readResults(db)).toEqual(await readResults(whole.db));
+  });
+
+  test("往前补时顺便补上中间缺的，出错后重试不会漏掉", async () => {
+    const { db, server, deps, id, goTo, backfill } = await setup(
+      simulate(FIRST, LAST),
+      "2026-12-14",
+    );
+    goTo(LAST);
+    await syncAccount(deps, id);
+    const [stock] = await db.select().from(instruments).where(eq(instruments.symbol, "AAPL"));
+    const values = ["2026-12-16", "2026-12-17", "2026-12-18"].map((date) => ({
+      instrumentId: stock!.id,
+      date,
+      price: "200",
+      currency: "USD",
+      source: "test",
+      asOf: new Date(`${date}T00:00:00Z`),
+    }));
+    await db.insert(prices).values(values);
+    const missing = async () => (await findGaps(db, id, ibkr)).flatMap((gap) => gap.days);
+    expect(await missing()).toEqual(["2026-12-16", "2026-12-17", "2026-12-18"]);
+    server.state.failWith = ({ from, to }) =>
+      from === to && to === "2026-12-16" ? "1003" : undefined;
+    await requestBackfill(db, id, "2026-12-10");
+    await backfill();
+    // 出错之前取到的已经保存，剩下的下次再补。
+    expect(await missing()).toEqual(["2026-12-16", "2026-12-17"]);
+    expect(await startOf(db)).toBe("2026-12-15");
+    server.state.failWith = undefined;
+    await backfill();
+    expect(await missing()).toEqual([]);
+    expect(await startOf(db)).toBe("2026-12-10");
   });
 
   test("和日常更新共用额度，任何一分钟都不超过 10 次请求", async () => {

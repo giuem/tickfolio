@@ -1,12 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { addDays, startOfDay, toDay } from "../calendar";
 import { Decimal, decimalString } from "../decimal";
-import { isMarket } from "../prices/sessions";
+import { isMarket, isWeekend } from "../prices/sessions";
 import { cashInstrument, toCurrency } from "./cash";
 import { CredentialsError, RateLimitedError, TemporaryError } from "./errors";
 import { parseJson, parseResponse, requestJson } from "./http";
 import type {
   Context,
+  HistoryDay,
   InstrumentRef,
   PositionProvider,
   ProviderCashFlow,
@@ -20,6 +23,8 @@ const SCOPE = "6";
 const REFRESH_BEFORE = 3 * 24 * 3_600_000;
 /** 资金流水一次最多返回这么多条。 */
 const MAX_FLOWS = 10_000;
+/** 官方的限制是 30 秒 30 次。补历史和日常更新共用额度，所以留出余量。 */
+const STATEMENT_INTERVAL = 1_200;
 
 const credentials = z.object({
   clientId: z.string(),
@@ -255,18 +260,20 @@ async function loadSecurities(ctx: Context<Credentials>) {
   });
 }
 
+const fundInstrument = (isin: string, name: string, currency: string): InstrumentRef => ({
+  kind: "fund",
+  market: "LONGBRIDGE",
+  symbol: isin,
+  name,
+  currency: toCurrency(currency),
+});
+
 async function loadFunds(ctx: Context<Credentials>) {
   const { list } = await call(ctx, "/v1/asset/fund", "长桥基金持仓", fundChannels);
   return list
     .flatMap((channel) => channel.fund_info)
     .map((fund): ProviderPosition => ({
-      instrument: {
-        kind: "fund",
-        market: "LONGBRIDGE",
-        symbol: fund.isin,
-        name: fund.symbol_name,
-        currency: toCurrency(fund.currency),
-      },
+      instrument: fundInstrument(fund.isin, fund.symbol_name, fund.currency),
       quantity: fund.holding_units ?? new Decimal(0),
       price: fund.current_net_asset_value,
     }));
@@ -329,6 +336,215 @@ function toCashFlows(rows: z.infer<typeof cashFlow>[]) {
       amount: row.balance,
     };
   });
+}
+
+const statementItem = z.object({
+  dt: z
+    .string()
+    .regex(/^\d{8}$/)
+    .transform((date) => date.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3")),
+  /** 早期的结单只有加密的 PDF，这时为空。 */
+  file_key: z.string(),
+});
+
+const statementHolding = z.object({
+  /** 例如 ST/US/AAPL、ETF/HK/3121、OP/US/NVDA250829C210000、UT/FD/HK0000478872。 */
+  CounterId: z.string(),
+  EquityTypeCode: z.string(),
+  NameZh: z.string().nullish(),
+  NameEn: z.string().nullish(),
+  CurrencyCode: z.string(),
+  BeginQuantity: decimalString,
+  LedgerQuantity: decimalString,
+  Multiplier: decimalString.optional(),
+  ClosePrice: price,
+  MarketValue: decimalString,
+});
+
+const statementSchema = z
+  .object({
+    Asset: z.object({ Currency: z.string(), Total: decimalString }),
+    AccountBalanceSum: z.object({
+      AccountBalances: nested(
+        z.object({
+          CurrencyCode: z.string(),
+          BeginAmount: decimalString,
+          LedgerAmount: decimalString,
+          Rate: decimalString,
+        }),
+      ),
+    }),
+    EquityHoldingSums: nested(z.object({ EquityHoldings: nested(statementHolding) })),
+    BondEquityHoldingSums: nested(z.unknown()),
+  })
+  .transform((content) => ({
+    total: content.Asset.Total,
+    currency: content.Asset.Currency,
+    balances: content.AccountBalanceSum.AccountBalances,
+    holdings: content.EquityHoldingSums.flatMap((sum) => sum.EquityHoldings),
+    hasBonds: content.BondEquityHoldingSums.length > 0,
+  }));
+type Statement = z.infer<typeof statementSchema>;
+
+/** 到 last 为止的全部日结单，从旧到新。没有任何变动的日子不出结单。 */
+async function listStatements(ctx: Context<Credentials>, last: string) {
+  const found: { day: string; fileKey: string }[] = [];
+  for (let start = "2000-01-01"; start <= last; start = addDays(found.at(-1)!.day, 1)) {
+    const params = new URLSearchParams({
+      statement_type: "1",
+      start_date: start.replaceAll("-", ""),
+      limit: "400",
+    });
+    const path = `/v1/statement/list?${params}`;
+    const { list: items } = await call(ctx, path, "长桥日结单列表", list(statementItem));
+    if (items.length === 0) break;
+    if (items[0]!.dt < start) throw new TemporaryError("长桥没有按要求的日期返回日结单。");
+    found.push(...items.map(({ dt, file_key }) => ({ day: dt, fileKey: file_key })));
+  }
+  return found.filter(({ day }) => day <= last);
+}
+
+async function loadStatement(ctx: Context<Credentials>, day: string, fileKey: string) {
+  await sleep(STATEMENT_INTERVAL, undefined, { signal: ctx.signal });
+  const path = `/v1/statement/download?${new URLSearchParams({ file_key: fileKey })}`;
+  const { url } = await call(ctx, path, "长桥日结单地址", z.object({ url: z.url() }));
+  // 文件在另一个域名，地址已经带有签名，不能把令牌也发过去。
+  const { body } = await requestJson(ctx, url);
+  const statement = parseResponse(statementSchema, body, `长桥 ${day} 的日结单`);
+  assertComplete(statement, day);
+  return statement;
+}
+
+/** 用结单自己的总资产核对，发现没有读到的资产。 */
+function assertComplete({ total, currency, balances, holdings, hasBonds }: Statement, day: string) {
+  if (hasBonds) throw new TemporaryError(`长桥 ${day} 的日结单里有债券，暂时不支持。`);
+  const rates = new Map([[currency, new Decimal(1)]]);
+  for (const { CurrencyCode, Rate } of balances) rates.set(CurrencyCode, Rate);
+  // 没有某种货币的现金时，结单不给出它的汇率，这时无法核对。
+  if (holdings.some(({ CurrencyCode }) => !rates.has(CurrencyCode))) return;
+  const sum = Decimal.sum(
+    0,
+    ...balances.map((row) => row.LedgerAmount.times(row.Rate)),
+    ...holdings.map((row) => row.MarketValue.times(rates.get(row.CurrencyCode)!)),
+  );
+  const tolerance = Decimal.max(1, total.abs().times(0.0001));
+  if (sum.minus(total).abs().gt(tolerance)) {
+    throw new TemporaryError(`长桥 ${day} 的日结单里，各项资产加起来和总资产不一致。`);
+  }
+}
+
+/** 前一份的期末要等于后一份的期初，否则说明中间少了结单。 */
+function assertContinuous(older: Statement, newer: Statement, [from, to]: [string, string]) {
+  const left = new Map<string, Decimal>();
+  const add = (key: string, value: Decimal) =>
+    left.set(key, (left.get(key) ?? new Decimal(0)).plus(value));
+  for (const row of older.balances) add(row.CurrencyCode, row.LedgerAmount);
+  for (const row of older.holdings) add(row.CounterId, row.LedgerQuantity);
+  for (const row of newer.balances) add(row.CurrencyCode, row.BeginAmount.neg());
+  for (const row of newer.holdings) add(row.CounterId, row.BeginQuantity.neg());
+  if ([...left.values()].some((value) => value.abs().gt("0.01"))) {
+    throw new TemporaryError(`长桥 ${from} 和 ${to} 的日结单接不上，中间可能少了结单。`);
+  }
+}
+
+/** isIssued 表示当天有结单。没有结单的日子沿用前一份的数量，但不能把旧的单价当成当天的。 */
+function statementPositions({ balances, holdings }: Statement, isIssued: boolean) {
+  return [
+    ...balances.map((row): ProviderPosition => ({
+      instrument: cashInstrument(row.CurrencyCode),
+      quantity: row.LedgerAmount,
+    })),
+    ...holdings.map((row): ProviderPosition => {
+      const name = row.NameZh || row.NameEn || row.CounterId;
+      const [type, region, code] = row.CounterId.split("/");
+      // 闲置现金自动买入的货币基金。日常更新时长桥把它算在可用现金里。
+      if (row.EquityTypeCode === "MMF") {
+        return { instrument: cashInstrument(row.CurrencyCode), quantity: row.MarketValue };
+      }
+      const priceOf = (instrument: InstrumentRef) =>
+        isIssued && needsQuote(instrument) ? row.ClosePrice : undefined;
+      if (type === "UT" && code) {
+        const instrument = fundInstrument(code, name, row.CurrencyCode);
+        return { instrument, quantity: row.LedgerQuantity, price: priceOf(instrument) };
+      }
+      if (!["ST", "ETF", "OP"].includes(type!) || !region || !code) {
+        throw new TemporaryError(`无法识别长桥日结单里的 ${row.CounterId}。`);
+      }
+      const instrument = toInstrument({
+        symbol: `${code}.${region}`,
+        symbol_name: name,
+        currency: row.CurrencyCode,
+        quantity: row.LedgerQuantity,
+      });
+      const quantity = row.LedgerQuantity.times(row.Multiplier ?? 1);
+      return { instrument, quantity, price: priceOf(instrument) };
+    }),
+  ];
+}
+
+/** 申购新股时扣走的钱，扣除融资。结单不把它算进资产，中签或退款之前会显得少了一笔钱。 */
+function lockedByIpo(rows: z.infer<typeof cashFlow>[], at: Date) {
+  const locked = new Map<string, Decimal>();
+  for (const { transaction_flow_name: name, balance, currency, business_time } of rows) {
+    // 申购和退款、融资和还款各自相加为零，中签的金额是另外一条，不在这里。
+    if (!/\bIPO (subscription|financing) amount/i.test(name)) continue;
+    if (Number(business_time) * 1000 > at.getTime()) continue;
+    locked.set(currency, (locked.get(currency) ?? new Decimal(0)).minus(balance));
+  }
+  return [...locked].map(([currency, quantity]): ProviderPosition => ({
+    instrument: cashInstrument(currency),
+    quantity,
+  }));
+}
+
+/**
+ * 结单截止到北京时间 17 点，之后的充提和申购记到下一份。这是用结单和流水对出来的。
+ * 美股整场都在这之后，记到第二天，正好和“算在收盘那天”一致。
+ */
+const cutoffOf = (day: string) => new Date(startOfDay(day).getTime() + 17 * 3_600_000);
+
+/** before 前一天为止可以读取的结单，从旧到新。最早的几份只有 PDF，不算在内。 */
+async function listReadable(ctx: Context<Credentials>, before: Date) {
+  const listed = await listStatements(ctx, addDays(toDay(before), -1));
+  const first = listed.findIndex(({ fileKey }) => fileKey !== "");
+  return first < 0 ? [] : listed.slice(first);
+}
+
+/** 从新到旧，给出每个工作日的持仓。 */
+async function* readHistory(
+  ctx: Context<Credentials>,
+  { since, before }: { since: string; before: Date },
+): AsyncGenerator<HistoryDay> {
+  let day = addDays(toDay(before), -1);
+  const readable = await listReadable(ctx, before);
+  if (readable.length === 0) return;
+  const rows = await loadCashFlows(ctx, 0, Math.floor(before.getTime() / 1000));
+  const transfers = toCashFlows(rows);
+  let end = before;
+  let newer: { day: string; statement: Statement } | undefined;
+  for (const { day: issued, fileKey } of readable.toReversed()) {
+    if (day < since) return;
+    if (!fileKey) throw new TemporaryError(`长桥 ${issued} 的日结单还不能下载。`);
+    const statement = await loadStatement(ctx, issued, fileKey);
+    if (newer) assertContinuous(statement, newer.statement, [issued, newer.day]);
+    newer = { day: issued, statement };
+    for (; day >= issued && day >= since; day = addDays(day, -1)) {
+      if (day !== issued && isWeekend(day)) continue;
+      const takenAt = cutoffOf(day);
+      const until = end;
+      yield {
+        takenAt,
+        positions: [
+          ...statementPositions(statement, day === issued),
+          ...lockedByIpo(rows, takenAt),
+        ],
+        cashFlows: transfers.filter(
+          ({ occurredAt }) => occurredAt > takenAt && occurredAt <= until,
+        ),
+      };
+      end = takenAt;
+    }
+  }
 }
 
 export const longbridge: PositionProvider<Credentials> = {
@@ -422,5 +638,10 @@ export const longbridge: PositionProvider<Credentials> = {
       Math.floor(to.getTime() / 1000),
     );
     return toCashFlows(rows);
+  },
+  history: {
+    note: "长桥从 2024 年 9 月左右开始提供可以读取的日结单，更早的补不了。补一年大约需要 6 分钟。",
+    earliest: async (ctx, before) => (await listReadable(ctx, before))[0]?.day,
+    fetch: readHistory,
   },
 };

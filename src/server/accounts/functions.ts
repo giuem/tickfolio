@@ -19,7 +19,7 @@ import { manual } from "../providers/manual";
 import { listProviders } from "../providers/registry";
 import type { InstrumentRef, PositionProvider } from "../providers/types";
 import { itemOf, shortId } from "./account-item";
-import { requestBackfill, retryBackfill, stopBackfill } from "./backfill";
+import { findEarliestDay, requestBackfill, retryBackfill, stopBackfill } from "./backfill";
 import { getSyncDeps } from "./deps";
 import { deleteAccount, intervalOf, listAccounts, setEnabled, updateSettings } from "./manage";
 import { createManualAccount, listManualHoldings, saveManualEntry } from "./manual";
@@ -272,6 +272,18 @@ export const startBackfill = createServerFn({ method: "POST" })
     await requestBackfill(deps.db, accountId, since);
     void getJobs().runBackfills();
     return {};
+  });
+
+/** 问平台最早能补到哪天。 */
+export const loadEarliestDay = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId }))
+  .handler(async ({ data }): Promise<{ day: string } | { error: string }> => {
+    try {
+      const day = await findEarliestDay(getSyncDeps(), data.accountId);
+      return day ? { day } : { error: "平台没有更早的数据，不用再补了。" };
+    } catch (error) {
+      return { error: explain(error) };
+    }
   });
 
 /** 上次没有成功的，不等到自动重试的时间，马上接着补。返回不能重试的原因。 */

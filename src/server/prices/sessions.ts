@@ -31,7 +31,8 @@ export function sessionDate(market: Market, moment: Date) {
   return instant.toZonedDateTimeISO(markets[market].zone).toPlainDate().toString();
 }
 
-const isWeekend = (date: string) => [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay());
+export const isWeekend = (date: string) =>
+  [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay());
 
 /** 下一次取股价的时间。交易时段每 15 分钟一次，收盘后再取一次收盘价。节假日会多取几次，没有影响。 */
 export function nextStockCheck(market: Market, now: Date) {

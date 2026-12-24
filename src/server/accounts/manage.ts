@@ -5,6 +5,7 @@ import { accounts, backfills, cashFlows, dailyValues, snapshots } from "../db/sc
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "../portfolio/calculate";
 import type { PositionProvider } from "../providers/types";
+import { findGaps } from "./backfill";
 import { syncInterval } from "./schedule";
 
 type Account = typeof accounts.$inferSelect;
@@ -65,6 +66,15 @@ export async function listAccounts({ db, findProvider }: ManageDeps, currency: D
 
   const tasks = await db.select().from(backfills);
 
+  const gaps = new Map(
+    await Promise.all(
+      rows.map(async ({ id, providerId }) => {
+        const found = await findGaps(db, id, findProvider(providerId));
+        return [id, found.flatMap(({ days }) => days)] as const;
+      }),
+    ),
+  );
+
   return rows.map(({ credentials: _credentials, ...account }) => {
     const provider = findProvider(account.providerId);
     const history = taken.find((row) => row.id === account.id);
@@ -80,6 +90,8 @@ export async function listAccounts({ db, findProvider }: ManageDeps, currency: D
         since: history?.first ? toDay(history.first) : undefined,
         snapshots: history?.count ?? 0,
         cashFlows: moved.find((row) => row.id === account.id)?.count ?? 0,
+        /** 中间没有数据的日子，可以补上。 */
+        missing: gaps.get(account.id) ?? [],
       },
       backfill: tasks.find((row) => row.accountId === account.id),
     };

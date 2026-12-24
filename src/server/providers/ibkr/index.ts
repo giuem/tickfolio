@@ -3,7 +3,7 @@ import { addDays, toDay } from "../../calendar";
 import { TemporaryError } from "../errors";
 import type { PositionProvider } from "../types";
 import { downloadReport, type FlexContext } from "./flex";
-import { readHistory } from "./history";
+import { findEarliest, readHistory } from "./history";
 import { readReport, type Report } from "./report";
 
 const credentials = z.object({
@@ -78,6 +78,8 @@ export const ibkr: PositionProvider<Credentials> = {
   },
   history: {
     note: "IBKR 要逐日取报表，补一年大约需要一小时，期间照常更新。",
+    market: "US",
+    earliest: findEarliest,
     fetch: readHistory,
   },
 };

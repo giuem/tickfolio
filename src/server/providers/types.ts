@@ -112,6 +112,10 @@ export interface PositionProvider<C = unknown> {
   history?: {
     /** 显示在设置里，例如大约要多久。 */
     note: string;
+    /** 只在这个市场开市的日子才有数据。不填表示每个工作日都有。 */
+    market?: string;
+    /** 最早能补到哪天（北京时间的日期）。before 之前什么都没有时返回 undefined。 */
+    earliest(ctx: Context<C>, before: Date): Promise<string | undefined>;
     /**
      * 从 before 的前一天开始，从新到旧逐日给出，中间不能缺少任何一天。
      * 到 since（北京时间的日期）为止，或者平台没有更早的记录时结束。
