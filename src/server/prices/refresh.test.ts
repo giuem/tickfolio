@@ -27,7 +27,7 @@ const BEGINNING = "1970-01-01";
 const YAHOO = "GET query1.finance.yahoo.com/v8/finance/chart/600519.SS";
 const EASTMONEY = "GET push2his.eastmoney.com/api/qt/stock/kline/get";
 
-const yahooReply = (closes: number[], splitEvents = {}) => ({
+const yahooReply = (closes: (number | null)[], splitEvents = {}) => ({
   chart: {
     result: [
       {
@@ -99,6 +99,32 @@ test("主源失败时自动用备用源，恢复后换回主源", async () => {
     "2026-12-22": "1530 eastmoney",
     "2026-12-23": "1535.9 yahoo",
   });
+});
+
+test("主源缺少某天的收盘价时，只用备用源补那一天", async () => {
+  const { db, refresh, makeDue } = await setup();
+  const partial = yahooReply([1500.93, null, 1535.9]);
+  const pricesSince = async () => (await db.select().from(instruments))[0]!.pricesSince;
+
+  // 备用源也失败时，主源的价格照常保存，下次还从头取。
+  await refresh({ [YAHOO]: partial, [EASTMONEY]: { status: 503, body: "" } });
+  const primary = { "2026-12-21": "1500.93 yahoo", "2026-12-23": "1535.9 yahoo" };
+  expect(await readCloses(db)).toEqual(primary);
+  expect(await pricesSince()).toBeNull();
+
+  await makeDue();
+  expect(await refresh({ [YAHOO]: partial, [EASTMONEY]: eastmoneyReply })).toBe("2026-12-22");
+  const complete = { ...primary, "2026-12-22": "1530 eastmoney" };
+  expect(await readCloses(db)).toEqual(complete);
+  expect(await readLatest(db)).toMatchObject({ price: "1535.9", source: "yahoo" });
+  expect(await pricesSince()).toBe("2026-12-08");
+
+  // 已经补上的不再请求备用源。
+  await makeDue();
+  const { fetch, requests } = replay({ [YAHOO]: partial });
+  await refreshDuePrices({ db, fetch });
+  expect(requests).toHaveLength(1);
+  expect(await readCloses(db)).toEqual(complete);
 });
 
 test("所有源都失败时沿用旧价格，过几分钟再试", async () => {

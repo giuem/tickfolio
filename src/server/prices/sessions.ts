@@ -65,17 +65,22 @@ export function expectedPriceDay(kind: string, today: string) {
   return day;
 }
 
-/** 把按交易日排列的日线分成已收盘的和进行中的。 */
+/** 把按交易日排列的日线分成已收盘的和进行中的。没有价格的交易日，收盘后算作缺失。 */
 export function fromSessionBars(
   market: Market,
-  bars: { date: string; price: Decimal }[],
+  bars: { date: string; price?: Decimal }[],
   now: Date,
-): Pick<PriceHistory, "closes" | "latest"> {
-  const points = bars.map(({ date, price }) => {
+): Pick<PriceHistory, "closes" | "latest" | "missing"> {
+  const points = [];
+  const missing = [];
+  for (const { date, price } of bars) {
     const asOf = at(market, date, "close");
-    return { day: toDay(asOf), price, asOf, closed: now.getTime() >= asOf.getTime() + SETTLE };
-  });
-  return splitClosed(points, now);
+    const day = toDay(asOf);
+    const closed = now.getTime() >= asOf.getTime() + SETTLE;
+    if (price) points.push({ day, price, asOf, closed });
+    else if (closed) missing.push(day);
+  }
+  return { ...splitClosed(points, now), missing };
 }
 
 /** 把按北京时间切分的日线分成已结束的和进行中的。 */

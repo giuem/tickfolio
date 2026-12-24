@@ -4,7 +4,7 @@ import { toDay } from "../calendar";
 import { prices } from "../db/schema";
 import type { Decimal } from "../decimal";
 
-const PLATFORM = "platform";
+export const PLATFORM = "platform";
 
 /**
  * 保存平台报出的单价。期权和冷门代币没有行情源，靠它估值。

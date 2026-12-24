@@ -33,7 +33,12 @@ const yahooChart = z.object({
             })
             .default({ splits: {} }),
           indicators: z.object({
-            quote: z.array(z.object({ close: z.array(decimalString.nullable()).default([]) })),
+            quote: z.array(
+              z.object({
+                close: z.array(decimalString.nullable()).default([]),
+                volume: z.array(decimalString.nullable()).default([]),
+              }),
+            ),
           }),
         }),
       )
@@ -76,20 +81,29 @@ export const yahoo: PriceSource = {
       effectiveAt: date,
       ratio: numerator.div(denominator),
     }));
-    const closes = result.indicators.quote[0]?.close ?? [];
+    const { close: closes, volume: volumes } = result.indicators.quote[0] ?? {
+      close: [],
+      volume: [],
+    };
+    /** 没有成交，价格却和前一天不同。有时是对的，有时差好几倍，要由备用源确认。 */
+    const isDoubtful = (index: number) =>
+      volumes[index]?.isZero() && !closes[index]?.eq(closes[index - 1] ?? NaN);
     const { regularMarketPrice, regularMarketTime } = result.meta;
     const lastSession = regularMarketTime && sessionDate(market, regularMarketTime);
-    const bars = result.timestamp.flatMap((opened, index) => {
+    const bars = result.timestamp.map((opened, index) => {
+      const date = sessionDate(market, opened);
       // A 股收盘后的几个小时里，当天的收盘价是空的，只有这里的最新价。
-      const isLast = sessionDate(market, opened) === lastSession;
-      const close = closes[index] ?? (isLast ? regularMarketPrice : undefined);
-      if (!close) return [];
+      const isLast = date === lastSession;
+      const reported = isDoubtful(index) ? undefined : closes[index];
+      const close = reported ?? (isLast ? regularMarketPrice : undefined);
+      // 港股和 A 股的 ETF 偶尔整天没有数据，之后也不会补上。
+      if (!close) return { date };
       // Yahoo 的收盘价按后来的拆股调整过，而且是单精度浮点数，这里还原成当天的原始价。
       const factor = splits
         .filter((split) => split.effectiveAt > opened)
         .reduce((product, split) => product.times(split.ratio), new Decimal(1));
       const price = close.toSignificantDigits(7).times(factor).toSignificantDigits(7);
-      return [{ date: sessionDate(market, opened), price }];
+      return { date, price };
     });
     return {
       currency: result.meta.currency,

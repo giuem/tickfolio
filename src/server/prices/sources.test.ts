@@ -121,6 +121,72 @@ test("Yahoo 还没有给出当天收盘价时，用它的最新价", async () =>
   expect(history.latest).toMatchObject({ day: "2026-12-23" });
 });
 
+test("Yahoo 缺少某天的收盘价时指出是哪天，盘中的不算", async () => {
+  // 2026 年 12 月 25 日凌晨南方 KOSPI（03121）的真实响应，18 日和 21 日没有数据。
+  const reply = {
+    chart: {
+      result: [
+        {
+          meta: { currency: "HKD", regularMarketPrice: 5.05, regularMarketTime: 1798083759 },
+          timestamp: [1797471000, 1797557400, 1797816600, 1797903000, 1797989400, 1798075800],
+          indicators: {
+            quote: [{ close: [4.926000118255615, null, null, 4.958000183105469, 5.025, null] }],
+          },
+        },
+      ],
+    },
+  };
+  const replies = { "GET query1.finance.yahoo.com/v8/finance/chart/3121.HK": reply };
+  const options = { from: "2026-12-17", now: "2026-12-24T16:30:00Z", replies };
+  const history = await load(yahoo, stock("HK", "03121"), options).result;
+  expect(history.missing).toEqual(["2026-12-18", "2026-12-21"]);
+  expect(closesOf(history)).toEqual({
+    "2026-12-17": "4.926",
+    "2026-12-22": "4.958",
+    "2026-12-23": "5.025",
+    "2026-12-24": "5.05",
+  });
+
+  const trading = { ...options, now: "2026-12-21T03:00:00Z" };
+  const running = await load(yahoo, stock("HK", "03121"), trading).result;
+  expect(running.missing).toEqual(["2026-12-18"]);
+});
+
+test("Yahoo 没有成交量、价格却变了的收盘价不采用", async () => {
+  // 2026 年 12 月 25 日凌晨 07709 的真实响应。18 日实际收盘 14.6，这里却是 1.9064。
+  const quote = {
+    close: [14.710000038146973, 1.9063999652862549, null, 13.640000343322754, 13.800000190734863],
+    volume: [130120431, 0, null, 123664991, 63978589],
+  };
+  const replyWith = (indicators: unknown) => ({
+    "GET query1.finance.yahoo.com/v8/finance/chart/7709.HK": {
+      chart: {
+        result: [
+          {
+            meta: { currency: "HKD", regularMarketPrice: 13.8, regularMarketTime: 1797998928 },
+            timestamp: [1797471000, 1797557400, 1797816600, 1797903000, 1797989400],
+            indicators,
+          },
+        ],
+      },
+    },
+  });
+  const options = { from: "2026-12-17", now: "2026-12-23T16:30:00Z" };
+  const read = (indicators: unknown) =>
+    load(yahoo, stock("HK", "07709"), { ...options, replies: replyWith(indicators) }).result;
+  const history = await read({ quote: [quote] });
+  expect(history.missing).toEqual(["2026-12-18", "2026-12-21"]);
+  expect(closesOf(history)).toEqual({
+    "2026-12-17": "14.71",
+    "2026-12-22": "13.64",
+    "2026-12-23": "13.8",
+  });
+
+  // 停牌时价格不变，照常采用。
+  const halted = { close: [14.71, 14.71, 14.71, 14.71, 14.71], volume: [130120431, 0, 0, 0, 0] };
+  expect((await read({ quote: [halted] })).missing).toEqual([]);
+});
+
 test("各市场的代码转换成数据源的写法", async () => {
   const cases = [
     ["HK", "00700", "0700.HK", "116.00700"],

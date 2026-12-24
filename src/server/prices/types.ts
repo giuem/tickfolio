@@ -19,6 +19,8 @@ export interface PriceHistory {
   closes: PricePoint[];
   /** 最新价。收盘后就是最后一个收盘价。 */
   latest?: PricePoint;
+  /** 已经收盘、但这个源没有给出可信收盘价的日期，要用别的源补上。 */
+  missing?: string[];
   splits?: { effectiveAt: Date; ratio: Decimal }[];
 }
 

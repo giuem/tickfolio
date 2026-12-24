@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, min, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, min, ne, or, sql } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { addDays, toDay } from "../calendar";
 import type { Database } from "../db/client";
@@ -16,6 +16,7 @@ import { describeError, type RunResult } from "../jobs/runs";
 import { lockAllAccounts, markPriceChange, markStale } from "../portfolio/stale";
 import { TemporaryError } from "../providers/errors";
 import { fxSourceGroups } from "./fx";
+import { PLATFORM } from "./platform";
 import { isMarket, nextCryptoCheck, nextFundCheck, nextStockCheck } from "./sessions";
 import { firstSuccess, sourcesFor } from "./sources";
 import type { PriceHistory, SourceContext } from "./types";
@@ -137,6 +138,53 @@ async function saveHistory(
   });
 }
 
+/**
+ * 主源缺了某些天的收盘价时，用备用源补上，否则那几天会沿用更早的价格。
+ * 备用源失败时返回 false，不影响主源已经取到的价格。
+ */
+async function fillGaps(
+  { db, signal }: PriceDeps,
+  ctx: SourceContext,
+  instrument: InstrumentRow,
+  primary: string,
+  missing: string[],
+) {
+  if (missing.length === 0) return true;
+  const stored = await db
+    .select({ date: prices.date })
+    .from(prices)
+    .where(
+      and(
+        eq(prices.instrumentId, instrument.id),
+        eq(prices.isLatest, false),
+        // 平台价可能是盘中的，不能当作已经补上。
+        ne(prices.source, PLATFORM),
+        inArray(prices.date, missing),
+      ),
+    );
+  const known = new Set(stored.map(({ date }) => date));
+  const gaps = missing.filter((day) => !known.has(day));
+  const [first] = gaps;
+  if (!first) return true;
+  const backups = sourcesFor(instrument).filter(({ id }) => id !== primary);
+  try {
+    const { source, result } = await firstSuccess(backups, (backup) =>
+      backup.load(ctx, instrument, first),
+    );
+    const closes = result.closes.filter(({ day }) => gaps.includes(day));
+    await saveHistory(db, instrument.id, source, {
+      currency: result.currency,
+      closes,
+      latest: closes.at(-1),
+    });
+    return true;
+  } catch (error) {
+    signal?.throwIfAborted();
+    console.error(`${instrument.symbol} 在 ${gaps.join("、")} 的收盘价没有补上，稍后再试`, error);
+    return false;
+  }
+}
+
 /** 更新一个资产的价格。所有源都失败时沿用旧价格，稍后再试，并返回原因。 */
 async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   const now = new Date();
@@ -152,11 +200,13 @@ async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
       return history;
     });
     await saveHistory(db, instrument.id, source, result);
+    const complete = await fillGaps(deps, ctx, instrument, source, result.missing ?? []);
     await db
       .update(instruments)
       .set({
         nextPriceAt: nextCheck(instrument, now),
-        pricesSince: covered ? instrument.pricesSince : from,
+        // 没有补全时不记下，下次还从这天开始取。
+        pricesSince: covered || !complete ? instrument.pricesSince : from,
         priceError: null,
         priceFailedSince: null,
       })
