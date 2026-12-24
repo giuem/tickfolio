@@ -1,9 +1,15 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import type { Database } from "../db/client";
 import { accountTags, contributions, tags } from "../db/schema";
 import { nextColor } from "./tag-colors";
-import { arrangeTags, isWithin, lineageOf, TAG_NAME_MAX } from "../../ui/tag-tree";
+import {
+  arrangeTags,
+  isWithin,
+  lineageOf,
+  TAG_NAME_MAX,
+  withoutAncestors,
+} from "../../ui/tag-tree";
 
 /** 所有标签，以及各自有哪些账户。下级紧跟在上级后面。 */
 export async function listTags(db: Database | Transaction) {
@@ -41,6 +47,21 @@ async function addMissing(tx: Transaction, names: readonly string[]) {
   }
 }
 
+/** 改名后，账户原有的两个标签可能变成上下级，这时只留下级。 */
+async function dropCovered(tx: Transaction) {
+  const rows = await listTags(tx);
+  for (const { id, name, accountIds } of rows) {
+    const below = rows.filter((tag) => tag.name !== name && isWithin(tag.name, name));
+    const covered = accountIds.filter((accountId) =>
+      below.some((tag) => tag.accountIds.includes(accountId)),
+    );
+    if (covered.length === 0) continue;
+    await tx
+      .delete(accountTags)
+      .where(and(eq(accountTags.tagId, id), inArray(accountTags.accountId, covered)));
+  }
+}
+
 /** 新建或修改标签。改名时下级一起改。返回不能保存的原因。 */
 export function saveTag(
   db: Database,
@@ -75,11 +96,12 @@ export function saveTag(
     for (const tag of below) {
       await tx.update(tags).set({ name: tag.name }).where(eq(tags.id, tag.id));
     }
+    await dropCovered(tx);
     return undefined;
   });
 }
 
-/** 设置账户的全部标签，还没有的标签顺便新建。 */
+/** 设置账户的全部标签，还没有的标签顺便新建。选了下级时，不再单独记录它的上级。 */
 export function setAccountTags(db: Database, accountId: number, names: readonly string[]) {
   return db.transaction(async (tx) => {
     await addMissing(tx, names);
@@ -88,7 +110,7 @@ export function setAccountTags(db: Database, accountId: number, names: readonly 
     const chosen = await tx
       .select({ tagId: tags.id })
       .from(tags)
-      .where(inArray(tags.name, [...names]));
+      .where(inArray(tags.name, withoutAncestors(names)));
     await tx.insert(accountTags).values(chosen.map(({ tagId }) => ({ accountId, tagId })));
   });
 }

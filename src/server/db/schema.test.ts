@@ -1,9 +1,11 @@
+import { readFile } from "node:fs/promises";
 import { eq, sql } from "drizzle-orm";
 import { expect, test } from "vite-plus/test";
 import type { Database } from "./client";
 import { migrateDatabase } from "./migrate";
 import {
   accounts,
+  accountTags,
   cashFlows,
   contributions,
   dailyValues,
@@ -100,6 +102,29 @@ test("标签颜色只能是预设的序号，或者 #rrggbb", async () => {
       violates("tags_color_is_valid"),
     );
   }
+});
+
+test("迁移时去掉多余的上级标签，其他的不动", async () => {
+  const db = await createTestDb();
+  const [first, second] = [await insertAccount(db), await insertAccount(db)];
+  const names = ["a", "a/b", "a/b/c", "ab", "a_", "a_/b"];
+  const rows = await db
+    .insert(tags)
+    .values(names.map((name) => ({ name })))
+    .returning();
+  const tagged = (accountId: number, ...chosen: string[]) =>
+    rows.filter(({ name }) => chosen.includes(name)).map(({ id }) => ({ accountId, tagId: id }));
+  await db
+    .insert(accountTags)
+    .values([
+      ...tagged(first.id, "a", "a/b", "a/b/c", "ab"),
+      ...tagged(second.id, "a", "ab", "a_"),
+    ]);
+  await db.execute(sql.raw(await readFile("drizzle/0015_drop_covered_account_tags.sql", "utf8")));
+  const left = await db.select().from(accountTags);
+  const expected = [...tagged(first.id, "a/b/c", "ab"), ...tagged(second.id, "a", "ab", "a_")];
+  expect(left).toHaveLength(expected.length);
+  expect(left).toEqual(expect.arrayContaining(expected));
 });
 
 test("持仓可以只有金额，但不能数量和金额都没有", async () => {

@@ -8,8 +8,8 @@ import {
   ComboboxList,
   ComboboxTrigger,
 } from "@ui-sdk/solid/combobox";
-import { For, createMemo, createSignal } from "solid-js";
-import { cleanTagName, lineageOf, TAG_NAME_MAX } from "./tag-tree";
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { cleanTagName, isCovered, lineageOf, TAG_NAME_MAX, withoutAncestors } from "./tag-tree";
 import { TagLabel } from "./tag-label";
 
 interface Option {
@@ -43,11 +43,13 @@ export function TagPicker(props: {
     return options;
   });
   const chosen = () => all().filter((option) => props.value.includes(option.name));
+  /** 选了下级，就不再单独选它的上级。 */
+  const change = (value: readonly string[]) => props.onChange(withoutAncestors(value));
   return (
     <Combobox<string, true>
       multiple
       value={[...props.value]}
-      onValueChange={(value) => props.onChange(value)}
+      onValueChange={(value) => change(value)}
       itemToLabel={(name) => name}
       autoHighlight
       query={query()}
@@ -84,8 +86,15 @@ export function TagPicker(props: {
         <ComboboxList>
           <For each={all()} keyed={(option) => option.name}>
             {(option) => (
-              <ComboboxItem value={option().name} class={itemClass}>
+              <ComboboxItem
+                value={option().name}
+                disabled={isCovered(option().name, props.value)}
+                class={itemClass}
+              >
                 <TagLabel name={option().name} color={option().color} />
+                <Show when={isCovered(option().name, props.value)}>
+                  <span class="text-caption whitespace-nowrap text-muted">已包含</span>
+                </Show>
                 <ComboboxItemIndicator>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                     <path d="M20 6 9 17l-5-5" stroke="currentColor" stroke-width="2.5" />
@@ -98,7 +107,7 @@ export function TagPicker(props: {
             class={itemClass}
             onCreate={(text) => {
               const name = cleanTagName(text);
-              if (name && !props.value.includes(name)) props.onChange([...props.value, name]);
+              if (name && !props.value.includes(name)) change([...props.value, name]);
               setQuery("");
             }}
           >

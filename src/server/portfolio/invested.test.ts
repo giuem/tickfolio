@@ -291,7 +291,8 @@ test("上级标签包含下级的账户和投入，下级不包含上级的", as
     await find("投资/加密货币/现货"),
     await find("投资/美股"),
   ];
-  expect(root).toMatchObject({ accountIds: [binance.id], scope: [binance.id, longbridge.id] });
+  // 选了下级，就不再单独记录上级。
+  expect(root).toMatchObject({ accountIds: [], scope: [binance.id, longbridge.id] });
   // 中间一级是自动新建的，自己没有账户。
   expect(coins).toMatchObject({ depth: 1, accountIds: [], scope: [binance.id] });
 
@@ -323,6 +324,25 @@ test("上级标签包含下级的账户和投入，下级不包含上级的", as
   expect((await overviewOf(portfolio, { tag: stocks.id })).invested.tags).toEqual([]);
   expect((await flowsOf(portfolio, root.id)).net).toBe("58000");
   expect((await flowsOf(portfolio, coins.id)).net).toBe("50000");
+});
+
+test("改名后两个标签变成上下级时，账户只留下级", async () => {
+  const { db, binance, longbridge, crypto, stocks } = await setup();
+  await setAccountTags(db, binance.id, ["加密货币", "链上/DeFi", "长期"]);
+  await setAccountTags(db, longbridge.id, ["美股", "加密货币"]);
+  const chain = (await listTags(db)).find(({ name }) => name === "链上")!;
+  const values = { color: "1", description: "" };
+  expect(await saveTag(db, { ...values, id: chain.id, name: "加密货币/链上" })).toBeUndefined();
+  const tagsOf = async (accountId: number) =>
+    (await listTags(db))
+      .filter((tag) => tag.accountIds.includes(accountId))
+      .map(({ name }) => name);
+  expect(await tagsOf(binance.id)).toEqual(["加密货币/链上/DeFi", "长期"]);
+  // 没有下级的账户不受影响。
+  expect(await tagsOf(longbridge.id)).toEqual(["加密货币", "美股"]);
+  const scopes = new Map((await listTags(db)).map(({ id, scope }) => [id, scope]));
+  expect(scopes.get(crypto)).toEqual([binance.id, longbridge.id]);
+  expect(scopes.get(stocks)).toEqual([longbridge.id]);
 });
 
 test("上级改名时下级一起改，还有下级时不能删除", async () => {

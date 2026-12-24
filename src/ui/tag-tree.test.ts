@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { arrangeTags, cleanTagName, isWithin, lineageOf } from "./tag-tree";
+import { arrangeTags, cleanTagName, isWithin, lineageOf, withoutAncestors } from "./tag-tree";
 
 test("去掉多余的空格和空的级别", () => {
   expect(cleanTagName(" 加密货币 / DeFi/ ")).toBe("加密货币/DeFi");
@@ -24,4 +24,9 @@ test("下级紧跟在上级后面，没有上级时归到更上一级", () => {
     ["a/b", "b", 1],
     ["a/b/c", "c", 2],
   ]);
+});
+
+test("有下级时去掉上级，没有下级的保留", () => {
+  expect(withoutAncestors(["a", "a/b", "a/b/c", "a/d", "ab"])).toEqual(["a/b/c", "a/d", "ab"]);
+  expect(withoutAncestors(["a", "ab"])).toEqual(["a", "ab"]);
 });

@@ -20,6 +20,14 @@ export const lineageOf = (name: string) =>
 export const isWithin = (name: string, ancestor: string) =>
   name === ancestor || name.startsWith(ancestor + SEPARATOR);
 
+/** 这些标签里有没有它的下级。 */
+export const isCovered = (name: string, names: readonly string[]) =>
+  names.some((other) => other !== name && isWithin(other, name));
+
+/** 去掉已经有下级的上级。选了下级就等于选了上级，不用重复记录。 */
+export const withoutAncestors = (names: readonly string[]) =>
+  names.filter((name) => !isCovered(name, names));
+
 export type Arranged<T> = T & {
   /** 上级的名称，最上级为空。 */
   parent: string | undefined;
