@@ -427,8 +427,13 @@ test("提醒多余的权限，只读的 key 不提醒", async () => {
     return (await fetchPositions(unified, { [`GET ${HOST}/api/v3/account/info`]: ok(info) }))
       .warnings;
   };
-  expect(await ofUnified("read-only", "uta_mgt", "uta_trade")).toEqual([]);
-  expect((await ofUnified("read-and-write", "uta_trade", "withdraw"))?.[0]).toContain("交易和提币");
+  for (const permType of ["read-only", "read_only", "Read-only"]) {
+    expect(await ofUnified(permType, "uta_mgt", "uta_trade"), permType).toEqual([]);
+  }
+  for (const permType of ["read-and-write", "read_write", "Read/Write"]) {
+    const warnings = await ofUnified(permType, "uta_trade", "withdraw");
+    expect(warnings?.[0], permType).toContain("交易和提币");
+  }
 });
 
 test("经典账户的 key 不能查税务记录时，提醒 P2P 买卖识别不了", async () => {

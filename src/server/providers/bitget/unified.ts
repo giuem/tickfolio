@@ -124,7 +124,8 @@ export async function unifiedBalances(account: Unified, now: Date, priceOf: Pric
         currency: "USD",
       }
     : undefined;
-  const writable = key.permType === "read-only" ? [] : key.permissions;
+  // permissions 不分读写，只读的 key 也会列出来。permType 的写法不统一，文档里有 read-and-write、read_write 和 Read/Write。
+  const writable = /write/i.test(key.permType) ? key.permissions : [];
   return {
     balances,
     reportedTotal,
