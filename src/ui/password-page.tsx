@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { Show, createUniqueId } from "solid-js";
+import { SecretInput } from "./secret-input";
 
 export function PasswordPage(props: {
   title: string;
@@ -38,17 +39,19 @@ export function PasswordField(props: {
   autocomplete: "current-password" | "new-password";
   minLength?: number;
 }) {
+  const id = createUniqueId();
   return (
-    <label class="grid gap-1 font-medium">
-      {props.label}
-      <input
-        type="password"
+    <div class="grid gap-1">
+      <label for={id} class="font-medium">
+        {props.label}
+      </label>
+      <SecretInput
+        id={id}
         name={props.name}
         required
-        minlength={props.minLength}
+        minLength={props.minLength}
         autocomplete={props.autocomplete}
-        class="w-full rounded-control border border-line-strong bg-surface px-2.5 py-2 font-normal"
       />
-    </label>
+    </div>
   );
 }

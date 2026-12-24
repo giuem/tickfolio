@@ -1,5 +1,7 @@
 import { Input } from "@ui-sdk/solid/input";
+import { Show } from "solid-js";
 import { FormField, type FormFieldProps, controlClass } from "./form-field";
+import { SecretInput } from "./secret-input";
 
 export function TextField(
   props: FormFieldProps & {
@@ -24,17 +26,30 @@ export function TextField(
       error={props.error}
       disabled={props.disabled}
     >
-      <Input
-        type={props.type ?? "text"}
-        max={props.max}
-        inputmode={props.inputmode}
-        value={props.value}
-        onValueChange={(value) => props.onChange(value)}
-        placeholder={props.placeholder}
-        autocomplete={props.autocomplete ?? "off"}
-        required={props.required}
-        class={[controlClass, "placeholder:text-muted"]}
-      />
+      <Show
+        when={props.type === "password"}
+        fallback={
+          <Input
+            type={props.type ?? "text"}
+            max={props.max}
+            inputmode={props.inputmode}
+            value={props.value}
+            onValueChange={(value) => props.onChange(value)}
+            placeholder={props.placeholder}
+            autocomplete={props.autocomplete ?? "off"}
+            required={props.required}
+            class={[controlClass, "placeholder:text-muted"]}
+          />
+        }
+      >
+        <SecretInput
+          value={props.value}
+          onChange={props.onChange}
+          placeholder={props.placeholder}
+          autocomplete={props.autocomplete ?? "off"}
+          required={props.required}
+        />
+      </Show>
     </FormField>
   );
 }
