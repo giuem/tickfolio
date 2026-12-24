@@ -10,7 +10,7 @@ import { TextField } from "~/ui/text-field";
 import { FormError } from "../-sources/connect-panel";
 import { createSubmit } from "../-sources/submit";
 
-/** 新建标签，或者修改名称、颜色和描述。包含哪些账户在数据源的设置里选。 */
+/** 新建标签，或者修改名称、颜色和描述。包含哪些账户在数据源列表里选。 */
 export function TagDialog(props: {
   /** 为空表示新建。 */
   tag: Tag | undefined;
@@ -35,7 +35,7 @@ export function TagDialog(props: {
       open
       onClose={props.onClose}
       title={props.tag ? `修改“${props.tag.name}”` : "新建标签"}
-      description={props.tag ? undefined : "建好后，在数据源的设置里选给哪些账户用。"}
+      description={props.tag ? undefined : "建好后，在数据源列表里点账户名称下的标签来选择。"}
     >
       <form
         class="grid gap-4"

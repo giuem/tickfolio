@@ -20,6 +20,7 @@ import { ConnectPanel } from "./-sources/connect-panel";
 import { intervalLabel } from "./-sources/labels";
 import { ReconnectDialog, SettingsDialog } from "./-sources/source-dialogs";
 import { refreshWhile } from "./-sources/submit";
+import { SourceTags } from "./-tags/source-tags";
 import { TagDialog } from "./-tags/tag-dialog";
 
 /** 平台授权完成后带着结果跳回这里。 */
@@ -108,11 +109,11 @@ function SourcesPage() {
             <br />
             <span class="text-caption text-muted">{caption(row())}</span>
           </Show>
-          <span class="flex flex-wrap gap-x-3 text-caption text-muted empty:hidden">
-            <For each={data().tags.filter((tag) => tag.accountIds.includes(row().id))}>
-              {(tag) => <TagLabel name={tag.name} color={tag.color} />}
-            </For>
-          </span>
+          <SourceTags
+            source={row()}
+            tags={data().tags}
+            onError={() => setMessage(`${row().name}的标签没有保存成功，请再试一次。`)}
+          />
         </>
       ),
     },
@@ -274,7 +275,7 @@ function SourcesPage() {
             <Button onClick={() => setEditingTag("new")}>新建标签</Button>
           </div>
           <p class="mt-1 text-muted">
-            在上面每个账户的“设置”里选择标签。各页面可以按标签筛选，投入也可以按标签录入。
+            点上面账户名称下的标签就能修改。各页面可以按标签筛选，投入也可以按标签录入。
           </p>
           <ul class="mt-2 empty:hidden">
             <For each={data().tags} keyed={(tag) => tag.id}>
@@ -310,7 +311,6 @@ function SourcesPage() {
           <SettingsDialog
             source={source()}
             provider={providerOf(source())}
-            tags={data().tags}
             onClose={() => setOpened(undefined)}
           />
         )}

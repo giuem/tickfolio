@@ -188,11 +188,15 @@ export const syncAllSources = createServerFn({ method: "POST" }).handler(async (
 });
 
 export const saveSourceSettings = createServerFn({ method: "POST" })
-  .validator(settings.extend({ accountId, tags: z.array(tagName).max(20) }))
-  .handler(async ({ data: { accountId, tags, ...values } }) => {
-    await setAccountTags(getDb(), accountId, tags);
+  .validator(settings.extend({ accountId }))
+  .handler(async ({ data: { accountId, ...values } }) => {
     await updateSettings(getSyncDeps(), accountId, values);
   });
+
+/** 设置账户的全部标签，还没有的顺便新建。 */
+export const saveSourceTags = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId, tags: z.array(tagName).max(20) }))
+  .handler(({ data }) => setAccountTags(getDb(), data.accountId, data.tags));
 
 export const enableSource = createServerFn({ method: "POST" })
   .validator(z.object({ accountId, enabled: z.boolean() }))
