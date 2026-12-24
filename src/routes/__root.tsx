@@ -14,6 +14,7 @@ import appCss from "~/styles/app.css?url";
 import { AppHeader } from "~/ui/app-header";
 import { DisplayContext } from "~/ui/display";
 import { type DisplaySettings, parseDisplay, serializeDisplay } from "~/ui/display-cookie";
+import favicon from "~/ui/favicon.svg?url&no-inline";
 import { themeScript } from "~/ui/theme";
 
 const readDisplay = createIsomorphicFn()
@@ -27,7 +28,10 @@ export const Route = createRootRoute({
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "Tickfolio" },
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "stylesheet", href: appCss },
+      { rel: "icon", type: "image/svg+xml", href: favicon },
+    ],
   }),
   loader: () => readDisplay(),
   staleTime: Number.POSITIVE_INFINITY,

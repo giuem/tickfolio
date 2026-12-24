@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- 图标读不到页面的设计变量，颜色照抄 tokens.css 的 accent 和 on-accent。 -->
+  <style>
+    rect { fill: #2f55d4; }
+    path { stroke: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      rect { fill: #8aa4ff; }
+      path { stroke: #0f1830; }
+    }
+  </style>
+  <rect width="32" height="32" rx="7" />
+  <path d="M6 22.5 12.5 15l6 5L26 9.5" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
