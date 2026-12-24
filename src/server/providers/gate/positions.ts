@@ -279,17 +279,18 @@ async function collateralLoans(gate: Gate) {
     ]);
 }
 
-const totalBalance = z.object({
-  total: z.object({
-    amount: decimalString,
-    unrealised_pnl: optionalAmount,
-    borrowed: optionalAmount,
-  }),
-  details: z.record(z.string(), z.object({ amount: decimalString })),
-});
+/** amount 是余额之和，未实现盈亏和借款另外列出。 */
+const netValue = z
+  .object({ amount: decimalString, unrealised_pnl: optionalAmount, borrowed: optionalAmount })
+  .transform(({ amount, unrealised_pnl, borrowed }) => amount.plus(unrealised_pnl).minus(borrowed));
+const totalBalance = z.object({ total: netValue, details: z.record(z.string(), netValue) });
 
-/** 没有余额接口的账户，用平台折算成 USDT 的估值。 */
+/**
+ * 用平台折算成 USDT 的估值的账户。大多没有余额接口。
+ * 跨所有余额接口，但分所模式下要逐个交易所查询，所以也用估值。
+ */
 const ESTIMATED: Record<string, string> = {
+  crossex: "跨所",
   quant: "交易机器人",
   meme_box: "Alpha",
   warrant: "权证",
@@ -301,12 +302,10 @@ async function valuation(gate: Gate) {
     currency: "USDT",
   });
   const estimated = Object.entries(ESTIMATED).flatMap(([key, name]) => {
-    const amount = details[key]?.amount;
+    const amount = details[key];
     return amount ? [{ ...holding("USDT", amount), group: { key, name } }] : [];
   });
-  // amount 是余额之和，未实现盈亏和借款另外列出。
-  const amount = total.amount.plus(total.unrealised_pnl).minus(total.borrowed);
-  return { estimated, reportedTotal: { amount, currency: "USDT" } };
+  return { estimated, reportedTotal: { amount: total, currency: "USDT" } };
 }
 
 const keyInfo = z.object({

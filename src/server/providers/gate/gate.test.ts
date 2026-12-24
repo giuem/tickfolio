@@ -86,6 +86,7 @@ const classic: Replies = {
   [`${API}/wallet/total_balance`]: {
     details: {
       spot: { currency: "USDT", amount: "1000" },
+      crossex: { currency: "USDT", amount: "4529.5", unrealised_pnl: "-925.75" },
       quant: { currency: "USDT", amount: "250.5" },
       meme_box: { currency: "USDT", amount: "8" },
       payment: { currency: "USDT", amount: "77" },
@@ -222,7 +223,7 @@ describeProvider(
       "crypto:GT": "101.59998",
       "crypto:GTETH": "2",
       "crypto:SOL": "1.5",
-      "crypto:USDT": "16355.501817115145",
+      "crypto:USDT": "19959.251817115145",
     },
   },
 );
@@ -238,7 +239,7 @@ describeProvider(
       "crypto:ETH": "2.924606333346",
       "crypto:GT": "-10.00002",
       "crypto:SOL": "1.5",
-      "crypto:USDT": "1877.22",
+      "crypto:USDT": "5480.97",
     },
   },
 );
@@ -266,7 +267,13 @@ test("总资产估值加上未实现盈亏、减去借款；没有余额接口�
   expect(reportedTotal?.currency).toBe("USDT");
   expect(reportedTotal?.amount.toString()).toBe("4679.5");
   const groups = positions.flatMap((item) => (item.group ? [item.group.name] : []));
-  expect(groups).toEqual(["交易机器人", "Alpha"]);
+  expect(groups).toEqual(["跨所", "交易机器人", "Alpha"]);
+});
+
+test("跨所账户按净值计入，包含未实现盈亏", async () => {
+  const { positions } = await fetchPositions();
+  const crossex = positions.filter((item) => item.group?.key === "crossex");
+  expect(summarize(crossex)).toEqual({ "crypto:USDT": "3603.75" });
 });
 
 test("金额为零的币和点卡不建立资产", async () => {
@@ -301,7 +308,7 @@ describe("统一账户和独立账户不重复计算", () => {
       },
       unified,
     );
-    expect(totals["crypto:USDT"]).toBe("11619.22");
+    expect(totals["crypto:USDT"]).toBe("15222.97");
   });
 });
 
@@ -504,7 +511,8 @@ describe("出入金", () => {
   });
 
   test("交易、返佣、奖励、利息和自己账户之间的往来不记", async () => {
-    const internal = "101 102 151 109 191 404 669 688 120102 601 602 662 686 1181 1701 640 645";
+    const internal =
+      "101 102 151 109 191 404 669 688 120102 601 602 662 686 1181 1701 640 645 170201 170204";
     const { flows } = await fetchFlows([
       ...internal.split(" ").map((code) => row(code, code, "5")),
       row("points", "110", "5", T, "POINT"),
