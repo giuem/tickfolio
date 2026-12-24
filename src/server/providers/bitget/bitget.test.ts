@@ -199,6 +199,7 @@ describeProvider(
   {
     credentials,
     replies: classic,
+    accountIds: ["1001"],
     expected: {
       "crypto:BGB": "12",
       "crypto:BGSOL": "2",
@@ -218,6 +219,7 @@ describeProvider(
   {
     credentials,
     replies: unified,
+    accountIds: ["1001"],
     expected: {
       "cash:USD": "100",
       "crypto:BGB": "102.19138894",

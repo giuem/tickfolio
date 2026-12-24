@@ -4,7 +4,13 @@ import { type accounts, oauthRequests } from "../db/schema";
 import { type ProviderError, toProviderError } from "../providers/errors";
 import type { PositionProvider } from "../providers/types";
 import { decryptCredentials, encryptCredentials } from "./credentials";
-import { connectAccount, findAccount, reconnectAccount, type SyncDeps } from "./sync";
+import {
+  connectAccount,
+  DuplicateError,
+  findAccount,
+  reconnectAccount,
+  type SyncDeps,
+} from "./sync";
 
 /** 留出登录平台、收验证码的时间。 */
 const LIFETIME = 30 * 60_000;
@@ -58,8 +64,8 @@ export async function startOAuth(
   return url;
 }
 
-/** denied 是用户拒绝授权，expired 是授权请求已过期或已经用过，其余是平台错误的分类。 */
-export type OAuthFailure = "denied" | "expired" | ProviderError["kind"];
+/** denied 是用户拒绝授权，expired 是授权请求已过期或已经用过，duplicate 是账户已经添加过，其余是平台错误的分类。 */
+export type OAuthFailure = "denied" | "expired" | "duplicate" | ProviderError["kind"];
 
 /** 处理平台跳转回来的请求。成功时已经保存账户和一份快照。 */
 export async function finishOAuth(
@@ -90,6 +96,7 @@ export async function finishOAuth(
     const account = { name: request.name!, schedule: request.schedule };
     return { connected: await connectAccount(deps, provider, account, credentials) };
   } catch (cause) {
+    if (cause instanceof DuplicateError) return { error: "duplicate" };
     const error = toProviderError(cause);
     console.error(`${provider.name}授权失败`, error);
     return { error: error.kind };

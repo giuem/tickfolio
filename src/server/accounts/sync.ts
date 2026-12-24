@@ -3,8 +3,9 @@ import { toDay } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts } from "../db/schema";
 import { lockAccount, markStale } from "../portfolio/stale";
-import { toProviderError, type ProviderError } from "../providers/errors";
+import { CredentialsError, type ProviderError, toProviderError } from "../providers/errors";
 import type { PositionProvider } from "../providers/types";
+import { itemOf, itemsIn } from "./account-item";
 import { decryptCredentials, encryptCredentials } from "./credentials";
 import { planNextSync } from "./schedule";
 import { type Transaction, writePlatformCashFlows, writeSnapshot } from "./snapshots";
@@ -24,7 +25,46 @@ type NewAccount = Pick<typeof accounts.$inferInsert, "name" | "schedule">;
 
 /** 解析用户填写的，或者 OAuth 换来的凭证。 */
 function parseInput<C>(provider: PositionProvider<C>, input: unknown): C {
-  return provider.auth.type === "none" ? (undefined as C) : provider.auth.schema.parse(input);
+  if (provider.auth.type === "none") return undefined as C;
+  const credentials = provider.auth.schema.parse(input);
+  const item = itemOf(provider as PositionProvider);
+  if (item && itemsIn(credentials, item).length !== 1) {
+    throw new CredentialsError(`一个账户只能填一个${item.label}，其他的请另外添加。`);
+  }
+  return credentials;
+}
+
+/** 要添加的账户已经有了。 */
+export class DuplicateError extends CredentialsError {}
+
+/** 同一个账户添加两次，资产会重复计算。exceptId 是正在重新连接的账户。 */
+async function assertNotAdded(
+  db: Database | Transaction,
+  provider: PositionProvider,
+  platformIds: readonly string[],
+  exceptId?: number,
+) {
+  if (platformIds.length === 0) return;
+  const existing = await db.select().from(accounts).where(eq(accounts.providerId, provider.id));
+  const owner = existing.find(
+    (account) =>
+      account.id !== exceptId && account.platformIds.some((id) => platformIds.includes(id)),
+  );
+  if (owner) throw new DuplicateError(`已经添加过了，是账户“${owner.name}”。`);
+}
+
+/** 先查重再取持仓，这样重复的钱包地址不用请求平台。其他平台取到持仓后才知道编号。 */
+async function collectNew(
+  deps: SyncDeps,
+  provider: PositionProvider,
+  credentials: unknown,
+  existing?: typeof accounts.$inferSelect,
+) {
+  const item = itemOf(provider);
+  if (item) await assertNotAdded(deps.db, provider, itemsIn(credentials, item), existing?.id);
+  const result = await collect(deps, provider, credentials, existing && flowsSince(existing));
+  await assertNotAdded(deps.db, provider, result.accountIds, existing?.id);
+  return result;
 }
 
 /** 从平台取回一次更新需要的全部数据。任何一步失败都抛错，不返回部分结果。 */
@@ -41,13 +81,14 @@ async function collect<C>(
     positions,
     takenAt = now,
     warnings = [],
+    accountIds = [],
     reportedTotal,
   } = await provider.fetchPositions(ctx);
   // 第一次快照整体算入金，之前的出入金不再重复计算。
   const flows = flowsSince
     ? await provider.fetchCashFlows?.(ctx, { from: flowsSince, to: now })
     : undefined;
-  return { now, takenAt, positions, warnings, reportedTotal, flows: flows ?? [] };
+  return { now, takenAt, positions, warnings, accountIds, reportedTotal, flows: flows ?? [] };
 }
 
 async function save(
@@ -56,7 +97,7 @@ async function save(
   result: Awaited<ReturnType<typeof collect>>,
   provider: PositionProvider,
 ) {
-  const { now, takenAt, positions, warnings, reportedTotal, flows } = result;
+  const { now, takenAt, positions, warnings, accountIds, reportedTotal, flows } = result;
   // 正在进行的重算没有读到这次的数据，等它结束再写，否则它会把这些日子标为已经算完。
   await lockAccount(tx, accountId);
   await writeSnapshot(tx, { accountId, takenAt, source: "sync", positions });
@@ -75,6 +116,8 @@ async function save(
       lastError: null,
       lastErrorAt: null,
       warnings,
+      // 这次没有取到时保留原来的。
+      ...(accountIds.length > 0 && { platformIds: accountIds }),
       reportedTotal: reportedTotal?.amount.toString() ?? null,
       reportedCurrency: reportedTotal?.currency ?? null,
     })
@@ -95,7 +138,7 @@ export async function connectAccount(
   input: unknown,
 ) {
   const credentials = parseInput(provider, input);
-  const result = await collect(deps, provider, credentials);
+  const result = await collectNew(deps, provider, credentials);
   return deps.db.transaction(async (tx) => {
     const [row] = await tx
       .insert(accounts)
@@ -113,12 +156,26 @@ export async function connectAccount(
   });
 }
 
+/** 添加新账户时沿用已有账户的 API key，只有每个账户各填一个的内容要另外填。 */
+export async function reusableInput(
+  deps: SyncDeps,
+  provider: PositionProvider,
+  accountId: number,
+): Promise<Record<string, unknown>> {
+  const { providerId } = await findAccount(deps, accountId);
+  const item = itemOf(provider);
+  if (providerId !== provider.id || !item) throw new Error("不能沿用这个账户的凭证");
+  const credentials = await loadCredentials(deps, accountId, provider);
+  const { [item.name]: _item, ...shared } = credentials as Record<string, unknown>;
+  return shared;
+}
+
 /** 更换凭证，历史数据不变。新凭证不可用时抛错并保留原状。 */
 export async function reconnectAccount(deps: SyncDeps, accountId: number, input: unknown) {
   const account = await findAccount(deps, accountId);
   const provider = deps.findProvider(account.providerId);
   const credentials = parseInput(provider, input);
-  const result = await collect(deps, provider, credentials, flowsSince(account));
+  const result = await collectNew(deps, provider, credentials, account);
   await deps.db.transaction(async (tx) => {
     await tx
       .update(accounts)

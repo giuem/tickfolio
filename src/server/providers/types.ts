@@ -23,6 +23,8 @@ export type ProviderPosition = {
 
 export interface PositionSnapshot {
   positions: ProviderPosition[];
+  /** 平台上的账户编号，换了 key 也不变。一份凭证可以对应几个账户，例如 IBKR。取不到时为空。 */
+  accountIds?: string[];
   /** 持仓对应的时刻，默认是取数的时刻。来自日终报表时填报表的时刻，出入金也要用同样的算法。 */
   takenAt?: Date;
   /** 平台自己给出的总资产。和我们算出的相差超过 1% 时提醒，用来发现漏掉的子账户。 */
@@ -68,6 +70,8 @@ export interface Field {
   /** 不回显的输入框。 */
   secret?: boolean;
   placeholder?: string;
+  /** 可以一次添加几个账户、每个账户各填一个的内容（例如钱包地址），值是一个的格式，不分大小写。 */
+  itemPattern?: string;
   /** 可以不填。 */
   optional?: boolean;
 }

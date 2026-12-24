@@ -114,6 +114,7 @@ const load = async (from: Replies) => {
 describeProvider(longbridge, {
   credentials,
   replies,
+  accountIds: [],
   expected: {
     "cash:HKD": "207481803.5",
     "cash:USD": "199922140.5",
@@ -133,6 +134,18 @@ describeProvider(longbridge, {
   },
   rateLimited: { status: 429, body: { code: 429002, message: "api request is limited" } },
   optionalRequests: [OPTION_QUOTES, QUOTES],
+});
+
+test.each([
+  ["用户编号", { mid: 3162, sub: "access_token" }, ["3162"]],
+  ["模拟账户和真实账户分开", { mid: "3162", ac: "lb_papertrading" }, ["3162/lb_papertrading"]],
+  ["旧的令牌", { sub: `{"member_id":"42","account_channel":"lb_sg"}` }, ["42/lb_sg"]],
+  ["没有用户编号", { mid: 0, sub: `{"account_id":"99"}` }, []],
+])("从令牌里读账户编号：%s", async (_, claims, expected) => {
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  const { fetch } = replay(replies);
+  const ctx = createContext({ ...credentials, accessToken: `e30.${payload}.sign` }, fetch);
+  expect((await longbridge.fetchPositions(ctx)).accountIds).toEqual(expected);
 });
 
 test("现金的口径能还原平台给出的现金总额", async () => {

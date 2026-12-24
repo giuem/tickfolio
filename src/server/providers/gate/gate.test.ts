@@ -69,12 +69,13 @@ const loan = (status: string, order_type = "fixed") => ({
   ],
 });
 const apiKeys = (...perms: [string, boolean][]) => [
-  { key: "ffffffffffff*****", perms: [{ name: "spot", read_only: false }] },
+  { key: "ffffffffffff*****", user_id: 10004, perms: [{ name: "spot", read_only: false }] },
   {
     state: 1,
     mode: 1,
     name: "test1",
     key: "c5dcfbf1f3a7*****",
+    user_id: 10003,
     perms: perms.map(([name, read_only]) => ({ name, read_only })),
   },
 ];
@@ -214,6 +215,7 @@ describeProvider(
   {
     ...shared,
     replies: classic,
+    accountIds: ["10003"],
     expected: {
       "cash:EUR": "50",
       "crypto:BTC": "32.149818413211",
@@ -233,6 +235,7 @@ describeProvider(
   {
     ...shared,
     replies: unified,
+    accountIds: ["10003"],
     expected: {
       "crypto:BTC": "32.649826413211",
       "crypto:DOT": "12",

@@ -327,6 +327,7 @@ export function readReport(root: XmlElement, range?: ReportRange): Report {
   return {
     snapshot: {
       takenAt: settledAt(reportDate),
+      accountIds: statements.map(({ accountId }) => accountId),
       positions: accounts.flatMap((account) => account.positions),
       reportedTotal: others.length === 0 ? total : undefined,
       warnings:

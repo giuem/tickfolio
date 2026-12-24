@@ -65,6 +65,20 @@ test("列出金额、历史和状态，不带出凭证", async () => {
   expect(later!.value.toString()).toBe("1050");
 });
 
+test("以前重复添加的账户，两边都提醒", async () => {
+  const { db, deps, connect } = await setup();
+  const [first, second, other] = [await connect("甲"), await connect("乙"), await connect("丙")];
+  const setIds = (id: number, platformIds: string[]) =>
+    db.update(accounts).set({ platformIds }).where(eq(accounts.id, id));
+  await setIds(first, ["1001"]);
+  await setIds(second, ["1001", "1002"]);
+  const listed = await listAccounts(deps, "CNY");
+  const warningsOf = (id: number) => listed.find((account) => account.id === id)!.warnings;
+  expect(warningsOf(first)).toEqual(["和“乙”是同一个账户，资产重复计算了，请删除其中一个。"]);
+  expect(warningsOf(second)).toEqual(["和“甲”是同一个账户，资产重复计算了，请删除其中一个。"]);
+  expect(warningsOf(other)).toEqual([]);
+});
+
 test("改频率后，从上次更新开始按新的间隔安排", async () => {
   const { deps, connect, read } = await setup();
   const id = await connect("主账户");

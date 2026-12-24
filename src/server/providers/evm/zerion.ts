@@ -6,8 +6,12 @@ import { parseResponse, requestJson } from "../http";
 import type { Context } from "../types";
 
 const ORIGIN = "https://api.zerion.io";
-/** 免费版每秒最多 3 次。 */
-const INTERVAL = 350;
+/** 免费版每秒最多 3 次。贴着上限发时，网络稍有快慢就会超，所以每秒只发 2 次。 */
+const INTERVAL = 500;
+/** 被限流后最多再试几次，每次等的时间加倍，从 1 秒开始。 */
+const THROTTLE_RETRIES = 5;
+/** 要等得比这更久时不在这次更新里等，留到以后再试。 */
+const MAX_THROTTLE_DELAY = 30_000;
 /** 第一次查询一个地址时，Zerion 要先整理数据，文档说一般 10 秒。 */
 const NOT_READY_DELAY = 10_000;
 const MIN_DELAY = 5_000;
@@ -67,35 +71,54 @@ const portfolioBody = z.object({
   data: z.object({ attributes: z.object({ total: z.object({ positions: decimalString }) }) }),
 });
 
-/** 额度用完时，等到重置的时刻。 */
+/** 额度用完时，等到重置的时刻。FreeOrgIP 是免费版按 IP 计算的每日额度。 */
 function readQuota({ headers }: Response, { retryAt }: RateLimitedError) {
-  const resets = ["Day", "Month"].flatMap((period) => {
-    const remaining = headers.get(`RateLimit-Org-${period}-Remaining`);
-    const seconds = Number(headers.get(`RateLimit-Org-${period}-Reset`));
+  const resets = ["Org-Day", "Org-Month", "FreeOrgIP"].flatMap((limit) => {
+    const remaining = headers.get(`RateLimit-${limit}-Remaining`);
+    const seconds = Number(headers.get(`RateLimit-${limit}-Reset`));
     return remaining === "0" && seconds > 0 ? [Date.now() + seconds * 1000] : [];
   });
-  return resets.length > 0
-    ? new RateLimitedError(
-        "这个 Zerion API key 的额度用完了，重置后会继续更新。",
-        new Date(Math.max(retryAt.getTime(), ...resets)),
-      )
-    : new RateLimitedError("Zerion 请求过于频繁，或者这个月的 DeFi 查询额度已经用完。", retryAt);
+  if (resets.length === 0) return undefined;
+  return new RateLimitedError(
+    "这个 Zerion API key 的额度用完了，重置后会继续更新。",
+    new Date(Math.max(retryAt.getTime(), ...resets)),
+  );
 }
+
+/** 只是请求太快时，要等多少毫秒。文档说同一个地址查得太密也会这样。 */
+function throttleDelay({ headers }: Response, attempt: number) {
+  const seconds = ["RateLimit-Org-Second-Reset", "Retry-After"].map(
+    (name) => Number(headers.get(name)) || 0,
+  );
+  return Math.max(1_000 * 2 ** attempt, ...seconds.map((value) => value * 1_000));
+}
+
+/**
+ * 每个 key 的排队情况。几个钱包常常用同一个 key，要一起排队，被限流时也一起停下。
+ * readyAt 是下一个空位，resumeAt 是限流结束的时刻。
+ */
+const queues = new Map<string, { readyAt: number; resumeAt: number }>();
 
 export function connect(ctx: Context<{ apiKey: string }>) {
   const token = Buffer.from(`${ctx.credentials.apiKey}:`).toString("base64");
   const init = { headers: { accept: "application/json", authorization: `Basic ${token}` } };
-  let readyAt = 0;
+
+  const queue = queues.get(token) ?? { readyAt: 0, resumeAt: 0 };
+  queues.set(token, queue);
 
   async function waitTurn() {
-    const now = Date.now();
-    const at = Math.max(now, readyAt);
-    readyAt = at + INTERVAL;
-    if (at > now) await sleep(at - now, undefined, { signal: ctx.signal });
+    for (;;) {
+      const now = Date.now();
+      const at = Math.max(now, queue.readyAt, queue.resumeAt);
+      queue.readyAt = at + INTERVAL;
+      if (at > now) await sleep(at - now, undefined, { signal: ctx.signal });
+      // 等的时候别的请求被限流了，重新排队。
+      if (queue.resumeAt <= at) return;
+    }
   }
 
-  /** 请求一次。数据还没准备好时，返回要等多少毫秒。 */
-  async function send(url: URL) {
+  /** 请求一次。数据还没准备好时，返回要等多少毫秒。被限流时返回 throttled，由队列负责等。 */
+  async function send(url: URL, throttles: number) {
     await waitTurn();
     let response: Response | undefined;
     const observed = async (...args: Parameters<typeof fetch>) => {
@@ -107,7 +130,19 @@ export function connect(ctx: Context<{ apiKey: string }>) {
       // 文档说只有 NFT 接口返回 202。它的 data 是空的，绝不能当成没有持仓。
       return reply.status === 202 ? { retryIn: NOT_READY_DELAY } : reply;
     } catch (error) {
-      if (response && error instanceof RateLimitedError) throw readQuota(response, error);
+      if (response && error instanceof RateLimitedError) {
+        const exhausted = readQuota(response, error);
+        if (exhausted) throw exhausted;
+        const delay = throttleDelay(response, throttles);
+        if (throttles >= THROTTLE_RETRIES || delay > MAX_THROTTLE_DELAY) {
+          throw new RateLimitedError(
+            "Zerion 请求过于频繁，或者这个月的 DeFi 查询额度已经用完。",
+            error.retryAt,
+          );
+        }
+        queue.resumeAt = Math.max(queue.resumeAt, Date.now() + delay);
+        return { throttled: true as const };
+      }
       if (response?.status !== 503) throw error;
       const seconds = Number(response.headers.get("retry-after"));
       return { retryIn: seconds > 0 ? Math.max(seconds * 1000, MIN_DELAY) : NOT_READY_DELAY };
@@ -123,8 +158,12 @@ export function connect(ctx: Context<{ apiKey: string }>) {
   ) {
     const url = new URL(`/v1/evm/wallets/${path}`, ORIGIN);
     url.search = new URLSearchParams({ currency: "usd", ...query }).toString();
-    for (let waited = 0; ;) {
-      const reply = await send(url);
+    for (let waited = 0, throttles = 0; ;) {
+      const reply = await send(url, throttles);
+      if ("throttled" in reply) {
+        throttles += 1;
+        continue;
+      }
       if ("retryIn" in reply) {
         waited += reply.retryIn;
         if (waited > READY_TIMEOUT) {

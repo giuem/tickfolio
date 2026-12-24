@@ -144,6 +144,7 @@ const replies: Replies = {
 describeProvider(okx, {
   credentials,
   replies,
+  accountIds: ["44705892343619584"],
   expected: {
     "cash:USD": "20",
     "crypto:BTC": "1",

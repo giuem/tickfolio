@@ -432,7 +432,13 @@ describe("补历史", () => {
   test("只有一部分账户补了历史时，走势图标出从哪天起完整", async () => {
     const { db, deps, id, goTo, backfill } = await setup(simulate(FIRST, LAST), "2026-12-21");
     goTo(LAST);
-    await connectAccount(deps, ibkr, { name: "第二个" }, newCredentials());
+    // 同样的报表，换成另一个账户的编号。
+    const fetchOther: typeof fetch = async (...args) => {
+      const reply = await deps.fetch(...args);
+      return new Response((await reply.text()).replaceAll('"U1"', '"U2"'), reply);
+    };
+    const others = { ...deps, fetch: fetchOther };
+    await connectAccount(others, ibkr, { name: "第二个" }, newCredentials());
     await recomputeStale(deps);
     const incompleteBefore = async () => {
       const overview = await getOverview(db, getProvider, { currency: "USD", range: "all" });

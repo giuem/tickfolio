@@ -1,5 +1,5 @@
 import { Link, createFileRoute, useNavigate, useRouter } from "@tanstack/solid-router";
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import { z } from "zod";
 import {
   type Source,
@@ -13,20 +13,26 @@ import { DisplayScope } from "~/ui/display";
 import { formatDate, formatMoment } from "~/ui/format";
 import { Money } from "~/ui/money";
 import { Notice } from "~/ui/notice";
+import { Pagination } from "~/ui/pagination";
 import { type Column, Table } from "~/ui/table";
 import { TagLabel } from "~/ui/tag-label";
 import { isBackfilling } from "./-sources/backfill-section";
 import { ConnectDialog } from "./-sources/connect-dialog";
 import { intervalLabel } from "./-sources/labels";
+import { PlatformFilter } from "./-sources/platform-filter";
+import { PlatformIds } from "./-sources/platform-ids";
 import { ReconnectDialog, SettingsDialog } from "./-sources/source-dialogs";
 import { refreshWhile } from "./-sources/submit";
 import { SourceTags } from "./-tags/source-tags";
 import { TagDialog } from "./-tags/tag-dialog";
+import { TagFilter } from "./-tags/tag-filter";
+import { tagSchema } from "./-tags/tag-schema";
 
 /** 平台授权完成后带着结果跳回这里。 */
 const oauthErrors = {
   denied: "你没有同意授权，数据源没有连接。",
   expired: "这次授权已经过期，请重新连接。",
+  duplicate: "这个账户已经添加过了，没有重复保存。",
   credentials: "平台没有接受这次授权，请重新连接，并勾选账户的读取权限。",
   rate_limited: "平台请求过于频繁，请过几分钟再连接。",
   temporary: "平台暂时没有响应，请稍后重新连接。",
@@ -37,6 +43,8 @@ export const Route = createFileRoute("/sources/")({
     /** 打开添加数据源的弹窗。其他页面可以直接链接过来。 */
     adding: z.boolean().optional().catch(undefined),
     connected: z.number().optional().catch(undefined),
+    platform: z.string().optional().catch(undefined),
+    tag: tagSchema.catch(undefined),
     error: z
       .enum(Object.keys(oauthErrors) as (keyof typeof oauthErrors)[])
       .optional()
@@ -45,6 +53,8 @@ export const Route = createFileRoute("/sources/")({
   loader: () => loadSources(),
   component: SourcesPage,
 });
+
+const PAGE_SIZE = 20;
 
 type Opened = { dialog: "settings" | "reconnect"; id: number };
 
@@ -79,6 +89,25 @@ function SourcesPage() {
     return current?.dialog === dialog && data().accounts.find(({ id }) => id === current.id);
   };
 
+  /** 有账户的平台。 */
+  const platforms = () =>
+    data().providers.filter(({ id }) => data().accounts.some((source) => source.providerId === id));
+  // 平台或标签已经不在时不筛选。
+  const platform = () => platforms().find(({ id }) => id === search().platform)?.id;
+  const tag = () => data().tags.find(({ id }) => id === search().tag);
+  const filtered = () =>
+    data().accounts.filter(
+      ({ id, providerId }) =>
+        providerId === (platform() ?? providerId) && (tag()?.scope.includes(id) ?? true),
+    );
+  const filterKey = createMemo(() => JSON.stringify([platform(), tag()?.id]));
+  /** 换了筛选条件就回到第一页，数据刷新时不变。 */
+  const [page, setPage] = createSignal(() => (filterKey(), 1));
+  const pageCount = () => Math.max(1, Math.ceil(filtered().length / PAGE_SIZE));
+  const currentPage = () => Math.min(page(), pageCount());
+  const visible = () =>
+    filtered().slice((currentPage() - 1) * PAGE_SIZE, currentPage() * PAGE_SIZE);
+
   const sync = async (source: Source) => {
     const { error } = await syncSource({ data: { accountId: source.id } });
     setMessage(error && `${source.name}：${error}`);
@@ -105,9 +134,11 @@ function SourcesPage() {
       cell: (row) => (
         <>
           {row().name}
-          <Show when={caption(row())}>
-            <br />
-            <span class="text-caption text-muted">{caption(row())}</span>
+          <Show when={caption(row()) || row().platformIds.length > 0}>
+            <div class="flex flex-wrap items-center gap-x-2 text-caption text-muted">
+              {caption(row())}
+              <PlatformIds ids={row().platformIds} />
+            </div>
           </Show>
           <SourceTags
             source={row()}
@@ -182,7 +213,12 @@ function SourcesPage() {
           </Show>
           <Button
             variant="primary"
-            onClick={() => navigate({ to: "/sources", search: { adding: true } })}
+            onClick={() =>
+              navigate({
+                to: "/sources",
+                search: { ...search(), adding: true },
+              })
+            }
           >
             添加数据源
           </Button>
@@ -197,7 +233,16 @@ function SourcesPage() {
         <Show when={failure()}>
           <Notice
             action={
-              <Button onClick={() => navigate({ to: "/sources", search: {} })}>知道了</Button>
+              <Button
+                onClick={() =>
+                  navigate({
+                    to: "/sources",
+                    search: { ...search(), error: undefined },
+                  })
+                }
+              >
+                知道了
+              </Button>
             }
           >
             {failure()}
@@ -259,12 +304,30 @@ function SourcesPage() {
 
       <Show when={data().accounts.length > 0}>
         <div class="mt-4">
-          <Table
-            label="数据源"
-            columns={columns}
-            rows={data().accounts}
-            rowKey={(row) => String(row.id)}
-          />
+          <PlatformFilter platforms={platforms()} selected={platform()} />
+          <TagFilter filter={{ tag: tag()?.id, tags: data().tags }} />
+          <Show
+            when={filtered().length > 0}
+            fallback={<p class="text-muted">没有符合条件的数据源。</p>}
+          >
+            <Table
+              label="数据源"
+              columns={columns}
+              rows={visible()}
+              rowKey={(row) => String(row.id)}
+            />
+          </Show>
+          <Show when={pageCount() > 1}>
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <span class="text-caption text-muted">共 {filtered().length} 个</span>
+              <Pagination
+                label="数据源分页"
+                page={currentPage()}
+                pageCount={pageCount()}
+                onChange={setPage}
+              />
+            </div>
+          </Show>
         </div>
         <section class="mt-8">
           <div class="flex flex-wrap items-center justify-between gap-3">
@@ -308,8 +371,14 @@ function SourcesPage() {
       <Show when={search().adding}>
         <ConnectDialog
           providers={data().providers}
-          names={data().accounts.map((source) => source.name)}
-          onClose={() => navigate({ to: "/sources", search: {}, replace: true })}
+          accounts={data().accounts}
+          onClose={() =>
+            navigate({
+              to: "/sources",
+              search: { ...search(), adding: undefined },
+              replace: true,
+            })
+          }
         />
       </Show>
       <Show when={selected("settings")}>
@@ -348,9 +417,11 @@ const problemOf = ({ status, lastError }: Source) =>
   status === "reauth_required" || (status === "active" && lastError !== undefined);
 
 function caption(source: Source) {
-  const { name, providerName, status, history } = source;
+  const { name, providerName, platformIds, status, history } = source;
+  // 钱包地址一看就知道是什么，不用再写平台。
+  const hasAddress = platformIds.some(({ short, full }) => short !== full);
   const parts = [
-    name !== providerName && providerName,
+    name !== providerName && !hasAddress && providerName,
     status === "disabled" && "已停用",
     isBackfilling(source) && history.since && `正在补历史，已到 ${formatDate(history.since)}`,
   ];

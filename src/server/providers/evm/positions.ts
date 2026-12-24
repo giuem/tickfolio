@@ -95,6 +95,7 @@ export function toSnapshot(wallets: Wallet[]): PositionSnapshot {
     });
   });
   return {
+    accountIds: [...owned],
     positions: positions.filter((item) => "quantity" in item && !item.quantity.isZero()),
     reportedTotal: { amount: total, currency: "USD" },
   };

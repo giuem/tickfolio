@@ -66,6 +66,7 @@ describeProvider(sample, {
     "GET api.example/spot": { code: "0", data: [{ qty: "1.5" }] },
     "GET api.example/earn": { code: "0", data: [{ qty: "0.5" }] },
   },
+  accountIds: [],
   expected: { "crypto:BTC": "2" },
   credentialsRejected: { body: { code: "401" } },
   rateLimited: { status: 429, body: "" },

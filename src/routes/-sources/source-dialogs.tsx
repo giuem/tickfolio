@@ -53,7 +53,7 @@ export function ReconnectDialog(props: Props) {
           void reconnect();
         }}
       >
-        <CredentialFields provider={props.provider} values={input()} onChange={setInput} />
+        <CredentialFields fields={props.provider.fields} values={input()} onChange={setInput} />
         <FormError message={error()} />
         <WaitHint show={slow()} />
         <div class="flex justify-end">

@@ -4,7 +4,7 @@ import { Decimal, decimalString } from "../decimal";
 import { isMarket } from "../prices/sessions";
 import { cashInstrument, toCurrency } from "./cash";
 import { CredentialsError, RateLimitedError, TemporaryError } from "./errors";
-import { parseResponse, requestJson } from "./http";
+import { parseJson, parseResponse, requestJson } from "./http";
 import type {
   Context,
   InstrumentRef,
@@ -59,6 +59,42 @@ async function requestToken(
     refreshToken: token.refresh_token,
     expiresAt: new Date(Date.now() + token.expires_in * 1000).toISOString(),
   };
+}
+
+const memberId = z.string().regex(/^[1-9]\d*$/);
+const channel = z.string().trim().min(1).optional().catch(undefined);
+const tokenOwner = z.object({ member_id: memberId, account_channel: channel });
+
+/** 旧的令牌把用户编号写在 sub 里，内容是一段 JSON。现在的 sub 是普通文字。 */
+function parseOwner(sub: string) {
+  try {
+    return tokenOwner.safeParse(parseJson(sub)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+const tokenClaims = z.object({
+  mid: memberId.optional().catch(undefined),
+  ac: channel,
+  sub: z.string().transform(parseOwner).optional().catch(undefined),
+});
+
+/**
+ * 接口不返回账户编号，但 access token 是 JWT，里面有用户编号，官方 SDK 和命令行工具也这样读。
+ * 同一个用户的模拟账户和真实账户用渠道区分，lb 是默认的渠道。读不出来时为空，不影响更新。
+ */
+function accountIdsOf({ accessToken }: Credentials) {
+  try {
+    const payload = Buffer.from(accessToken.split(".")[1] ?? "", "base64url").toString();
+    const { mid, ac, sub } = tokenClaims.parse(parseJson(payload));
+    const member = mid ?? sub?.member_id;
+    const via = ac ?? sub?.account_channel ?? "lb";
+    if (!member) return [];
+    return [via === "lb" ? member : `${member}/${via}`];
+  } catch {
+    return [];
+  }
 }
 
 function toError(code: string) {
@@ -326,6 +362,7 @@ export const longbridge: PositionProvider<Credentials> = {
     const unpriced = securities.filter((item) => needsQuote(item.instrument) && !item.price);
     const symbols = unpriced.map((item) => item.instrument.symbol).join("、");
     return {
+      accountIds: accountIdsOf(ctx.credentials),
       positions: [...cash, ...securities, ...funds],
       reportedTotal: account.net_assets && {
         amount: account.net_assets,

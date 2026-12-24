@@ -18,12 +18,13 @@ import { toProviderError } from "../providers/errors";
 import { manual } from "../providers/manual";
 import { listProviders } from "../providers/registry";
 import type { InstrumentRef, PositionProvider } from "../providers/types";
+import { shortId } from "./account-item";
 import { requestBackfill, stopBackfill } from "./backfill";
 import { getSyncDeps } from "./deps";
 import { deleteAccount, intervalOf, listAccounts, setEnabled, updateSettings } from "./manage";
 import { createManualAccount, listManualHoldings, saveManualEntry } from "./manual";
 import { startOAuth } from "./oauth";
-import { connectAccount, findAccount, reconnectAccount } from "./sync";
+import { connectAccount, findAccount, reconnectAccount, reusableInput } from "./sync";
 
 const schedules = syncSchedule.enumValues;
 const accountId = z.number().int().positive();
@@ -75,6 +76,11 @@ export const loadSources = createServerFn().handler(async () => {
         name: account.name,
         providerId: account.providerId,
         providerName: account.provider.name,
+        /** 例如 UID、钱包地址。隐藏金额时地址只给出简写，因为用完整的地址可以查到余额。 */
+        platformIds: account.platformIds.map((id) => {
+          const short = shortId(id);
+          return { short, full: display.hidden && short !== id ? undefined : id };
+        }),
         connection: connectionOf(account.provider),
         isManual: account.provider.auth.type === "none",
         status: account.status,
@@ -125,12 +131,20 @@ async function attempt(connect: () => Promise<ConnectResult>): Promise<ConnectRe
   }
 }
 
-export const connectSource = createServerFn({ method: "POST" })
-  .validator(settings.extend({ providerId: z.string(), input }))
-  .handler(({ data: { providerId, name, schedule, input } }) =>
-    attempt(async () => {
-      const deps = getSyncDeps();
-      const provider = deps.findProvider(providerId);
+/** 添加同一个平台的几个账户，成功的马上保存。返回每个账户的结果，顺序和 sources 一致。 */
+export const connectSources = createServerFn({ method: "POST" })
+  .validator(
+    settings.pick({ schedule: true }).extend({
+      providerId: z.string(),
+      sources: z.array(z.object({ name, input })).min(1).max(100),
+      /** 沿用这个账户的 API key。 */
+      reuseFrom: accountId.optional(),
+    }),
+  )
+  .handler(({ data: { providerId, schedule, sources, reuseFrom } }) => {
+    const deps = getSyncDeps();
+    const provider = deps.findProvider(providerId);
+    const connect = async ({ name, input }: (typeof sources)[number]): Promise<ConnectResult> => {
       switch (provider.auth.type) {
         case "none":
           return { connected: await createManualAccount(deps.db, name) };
@@ -141,13 +155,16 @@ export const connectSource = createServerFn({ method: "POST" })
           };
         }
         case "fields": {
-          const connected = await connectAccount(deps, provider, { name, schedule }, input);
+          const shared = reuseFrom && (await reusableInput(deps, provider, reuseFrom));
+          const credentials = { ...shared, ...input };
+          const connected = await connectAccount(deps, provider, { name, schedule }, credentials);
           getJobs().settleInBackground(connected);
           return { connected };
         }
       }
-    }),
-  );
+    };
+    return Promise.all(sources.map((source) => attempt(() => connect(source))));
+  });
 
 /** 用新的凭证重新连接。历史数据不变。 */
 export const reconnectSource = createServerFn({ method: "POST" })

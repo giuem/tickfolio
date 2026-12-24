@@ -1,10 +1,12 @@
 import { useNavigate, useRouter } from "@tanstack/solid-router";
 import { For, Show, createSignal, untrack } from "solid-js";
-import { type ProviderInfo, type Source, connectSource } from "~/server/accounts/functions";
+import { type ProviderInfo, type Source, connectSources } from "~/server/accounts/functions";
 import { Button } from "~/ui/button";
 import { Dialog } from "~/ui/dialog";
 import { Select } from "~/ui/select";
 import { TextField } from "~/ui/text-field";
+import { applyResults, defaultName } from "./account-items";
+import { AccountList, createAccountItems } from "./account-list";
 import { intervalLabel } from "./labels";
 import { createSubmit } from "./submit";
 
@@ -22,12 +24,12 @@ export function scheduleOptions(provider: ProviderInfo) {
 
 /** 按平台需要的凭证生成输入框。 */
 export function CredentialFields(props: {
-  provider: ProviderInfo;
+  fields: ProviderInfo["fields"];
   values: Record<string, string>;
   onChange: (values: Record<string, string>) => void;
 }) {
   return (
-    <For each={props.provider.fields}>
+    <For each={props.fields}>
       {(field) => (
         <TextField
           label={field.optional ? `${field.label}（选填）` : field.label}
@@ -67,8 +69,8 @@ export function WaitHint(props: { show: boolean }) {
 /** 选择平台，连接新的数据源。 */
 export function ConnectDialog(props: {
   providers: readonly ProviderInfo[];
-  /** 已有账户的名称，用来避免默认名称重复。 */
-  names: readonly string[];
+  /** 已有的账户。 */
+  accounts: readonly Source[];
   onClose: () => void;
 }) {
   const [picked, setPicked] = createSignal(untrack(() => props.providers[0]!.id));
@@ -93,7 +95,7 @@ export function ConnectDialog(props: {
         {(id) => (
           <ConnectForm
             provider={props.providers.find((candidate) => candidate.id === id)!}
-            names={props.names}
+            accounts={props.accounts}
             onConnected={props.onClose}
           />
         )}
@@ -102,40 +104,53 @@ export function ConnectDialog(props: {
   );
 }
 
-function defaultName(base: string, taken: readonly string[]) {
-  for (let index = 1; ; index += 1) {
-    const name = index === 1 ? base : `${base} ${index}`;
-    if (!taken.includes(name)) return name;
-  }
-}
-
 function ConnectForm(props: {
   provider: ProviderInfo;
-  names: readonly string[];
+  accounts: readonly Source[];
   onConnected: () => void;
 }) {
   const router = useRouter();
   const navigate = useNavigate();
   const { pending, slow, error, submit } = createSubmit();
-  const [name, setName] = createSignal(
-    untrack(() => defaultName(props.provider.name, props.names)),
-  );
+  const names = () => props.accounts.map((account) => account.name);
+  const [name, setName] = createSignal(untrack(() => defaultName(props.provider.name, names())));
   const [schedule, setSchedule] = createSignal<Schedule>("default");
   const [input, setInput] = createSignal<Record<string, string>>({});
 
-  const connect = () =>
+  /** 可以一次添加几个账户、每个账户各填一个的内容。 */
+  const itemField = () => props.provider.fields.find((field) => field.itemPattern);
+  const items = createAccountItems(() => {
+    const field = itemField();
+    if (!field) return undefined;
+    const { label, itemPattern: pattern = "" } = field;
+    return { label, pattern, baseName: props.provider.name, names: names() };
+  });
+  /** 同一个平台已经连接过时，可以沿用那个账户的 API key。 */
+  const reusable = () =>
+    itemField() &&
+    props.accounts.findLast(
+      ({ providerId, status }) => providerId === props.provider.id && status === "active",
+    );
+  const [isNewKey, setNewKey] = createSignal(false);
+  const reused = () => (isNewKey() ? undefined : reusable());
+  const fields = () => props.provider.fields.filter((field) => field !== itemField());
+
+  const connectAll = async (sources: { name: string; input: Record<string, string> }[]) => {
+    const { id: providerId } = props.provider;
+    const data = { providerId, schedule: schedule(), sources, reuseFrom: reused()?.id };
+    return connectSources({ data });
+  };
+
+  const connectOne = () =>
     submit(async () => {
-      const { id: providerId, auth } = props.provider;
-      const result = await connectSource({
-        data: { providerId, name: name(), schedule: schedule(), input: input() },
-      });
-      if ("error" in result) return result;
+      const [result] = await connectAll([{ name: name(), input: input() }]);
+      if (!result || "error" in result) return result;
       if ("redirect" in result) {
         window.location.assign(result.redirect);
         // 页面跳转前保持按钮不可用。
         return new Promise(() => {});
       }
-      if (auth === "none") {
+      if (props.provider.auth === "none") {
         const accountId = String(result.connected);
         // 替换掉打开弹窗的那条历史记录，返回时不会再弹出来。
         await navigate({ to: "/sources/$accountId", params: { accountId }, replace: true });
@@ -144,6 +159,38 @@ function ConnectForm(props: {
       props.onConnected();
       await router.invalidate();
     });
+
+  /** 成功的马上保存，失败的留在列表里，改好后可以再试。 */
+  const connectItems = (field: ProviderInfo["fields"][number]) => {
+    const adding = items.finish();
+    if (!adding) return;
+    const shared = reused() ? {} : input();
+    return submit(async () => {
+      const results = await connectAll(
+        adding.map(({ name, value }) => ({ name, input: { ...shared, [field.name]: value } })),
+      );
+      const errors = results.flatMap((result) => ("error" in result ? [result.error] : []));
+      const added = results.length - errors.length;
+      // 例如 API key 填错了，每个的原因都一样，只说一次。
+      if (added === 0 && new Set(errors).size === 1) return { error: errors[0]! };
+      const rest = applyResults(
+        items.items(),
+        adding,
+        results.map((result) => ("error" in result ? result : {})),
+      );
+      items.setItems(rest);
+      if (rest.length === 0) props.onConnected();
+      if (added > 0) await router.invalidate();
+      if (errors.length === 0) return;
+      return {
+        error: `${added > 0 ? `已经添加了 ${added} 个，` : ""}还有 ${errors.length} 个没有成功，可以再试一次，或者去掉。`,
+      };
+    });
+  };
+  const connect = () => {
+    const field = itemField();
+    return field ? connectItems(field) : connectOne();
+  };
 
   const action = () => {
     if (props.provider.auth === "oauth") return `前往${props.provider.name}授权`;
@@ -162,8 +209,33 @@ function ConnectForm(props: {
         {props.provider.help}
         <Show when={props.provider.auth === "fields"}>{"\n"}填写的内容会加密保存。</Show>
       </p>
-      <TextField label="名称" value={name()} onChange={setName} required />
-      <CredentialFields provider={props.provider} values={input()} onChange={setInput} />
+      <Show
+        when={itemField()}
+        fallback={<TextField label="名称" value={name()} onChange={setName} required />}
+      >
+        {(field) => (
+          <AccountList state={items} label={field().label} placeholder={field().placeholder} />
+        )}
+      </Show>
+      <Show
+        when={reused()}
+        fallback={<CredentialFields fields={fields()} values={input()} onChange={setInput} />}
+      >
+        {(account) => (
+          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <p>
+              沿用“{account().name}”的
+              {fields()
+                .map((field) => field.label)
+                .join("、")}
+              。
+            </p>
+            <Button variant="text" onClick={() => setNewKey(true)}>
+              填写新的
+            </Button>
+          </div>
+        )}
+      </Show>
       <Show when={props.provider.auth !== "none"}>
         <Select
           label="更新频率"

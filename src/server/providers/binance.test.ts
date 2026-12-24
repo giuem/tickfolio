@@ -57,6 +57,7 @@ const dual = {
 
 /** 字段取自官方文档的示例，补上了凭证代币、负债和途中的赎回。 */
 const replies: Replies = {
+  "GET api.binance.com/api/v3/account": { accountType: "SPOT", balances: [], uid: 354937868 },
   [INFO]: {
     vipLevel: 0,
     isMarginEnabled: true,
@@ -201,6 +202,7 @@ const replies: Replies = {
 describeProvider(binance, {
   credentials,
   replies,
+  accountIds: ["354937868"],
   expected: {
     "cash:EUR": "20",
     "crypto:AVAX": "1",

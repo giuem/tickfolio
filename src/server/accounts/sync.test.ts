@@ -77,6 +77,39 @@ test("测试连接失败时不保存账户", async () => {
   expect(await deps.db.select().from(accounts)).toEqual([]);
 });
 
+test("用另一个 key 添加同一个账户时不保存，并说明是哪个", async () => {
+  const { provider, state } = createMemoryProvider();
+  const deps = await createDeps(provider);
+  const connect = (name: string) =>
+    connectAccount(deps, provider, { name }, { apiKey: "good-key" });
+  // 取不到编号的平台不检查。
+  const first = await connect("主账户");
+  const other = await connect("子账户");
+  // 以前添加的账户，更新后补上编号。
+  state.accountIds = ["1001", "1002"];
+  await syncAccount(deps, first);
+  expect((await readAccount(deps.db, first)).platformIds).toEqual(["1001", "1002"]);
+
+  state.accountIds = ["1002"];
+  await expect(connect("又一个")).rejects.toThrow("已经添加过了，是账户“主账户”。");
+  await expect(reconnectAccount(deps, other, { apiKey: "good-key" })).rejects.toThrow("主账户");
+  expect(await deps.db.select().from(accounts)).toHaveLength(2);
+
+  // 重新连接自己不算重复。这次没有取到编号时，保留原来的。
+  state.accountIds = [];
+  await reconnectAccount(deps, first, { apiKey: "good-key" });
+  expect((await readAccount(deps.db, first)).platformIds).toEqual(["1001", "1002"]);
+
+  // 不同平台的编号可能碰巧相同。
+  state.accountIds = ["1001"];
+  await connectAccount(
+    deps,
+    { ...provider, id: "another" },
+    { name: "别的平台" },
+    { apiKey: "good-key" },
+  );
+});
+
 test("更新失败时保留上一次的快照，并记录错误和时间", async () => {
   const { provider, state } = createMemoryProvider();
   const deps = await createDeps(provider);

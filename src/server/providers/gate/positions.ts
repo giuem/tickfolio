@@ -310,6 +310,7 @@ async function valuation(gate: Gate) {
 
 const keyInfo = z.object({
   key: z.string(),
+  user_id: z.string().optional(),
   perms: z.array(z.object({ name: z.string(), read_only: z.boolean() })),
 });
 
@@ -319,7 +320,7 @@ function permissionLabel(name: string) {
   return name === "account" ? "账户设置" : "交易";
 }
 
-async function keyWarnings(gate: Gate, apiKey: string) {
+async function readKey(gate: Gate, apiKey: string) {
   try {
     // 官方 SDK 里是一个对象，文档示例里是数组。
     const schema = z.array(keyInfo).or(keyInfo.transform((key) => [key]));
@@ -327,18 +328,22 @@ async function keyWarnings(gate: Gate, apiKey: string) {
     // key 只显示开头，后面是星号。
     const current = keys.find(({ key }) => apiKey.startsWith(key.replace(/\*+$/, "")));
     const writable = current?.perms.filter(({ read_only }) => !read_only) ?? [];
-    return warnPermissions([...new Set(writable.map(({ name }) => permissionLabel(name)))]);
+    const labels = new Set(writable.map(({ name }) => permissionLabel(name)));
+    return {
+      accountIds: current?.user_id ? [current.user_id] : [],
+      warnings: warnPermissions([...labels]),
+    };
   } catch (error) {
     // 没有勾选“账户信息”权限时查不了，不影响持仓。凭证真的失效时，其他请求也会报错。
-    if (error instanceof CredentialsError) return [];
+    if (error instanceof CredentialsError) return { accountIds: [], warnings: [] };
     throw error;
   }
 }
 
 export async function loadSnapshot(gate: Gate, apiKey: string): Promise<PositionSnapshot> {
   const unified = await isUnified(gate);
-  const [warnings, { estimated, reportedTotal }, ...positions] = await Promise.all([
-    keyWarnings(gate, apiKey),
+  const [key, { estimated, reportedTotal }, ...positions] = await Promise.all([
+    readKey(gate, apiKey),
     valuation(gate),
     unified ? unifiedBalances(gate) : spotAccount(gate),
     contractEquity(gate, unified),
@@ -356,6 +361,6 @@ export async function loadSnapshot(gate: Gate, apiKey: string): Promise<Position
       (item) => "quantity" in item && !item.quantity.isZero() && !isPoints(item.instrument.symbol),
     ),
     reportedTotal,
-    warnings,
+    ...key,
   };
 }

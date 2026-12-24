@@ -19,6 +19,20 @@ interface ManageDeps {
 export const intervalOf = (provider: PositionProvider, schedule: Schedule) =>
   provider.auth.type === "none" ? undefined : syncInterval(schedule, provider.schedule);
 
+type Identity = Pick<Account, "id" | "name" | "providerId" | "platformIds">;
+
+/** 开始检查重复之前就添加了两次的账户，只能提醒用户自己删除。 */
+function duplicateWarnings(account: Identity, all: readonly Identity[]) {
+  return all
+    .filter(
+      ({ id, providerId, platformIds }) =>
+        id !== account.id &&
+        providerId === account.providerId &&
+        platformIds.some((platformId) => account.platformIds.includes(platformId)),
+    )
+    .map(({ name }) => `和“${name}”是同一个账户，资产重复计算了，请删除其中一个。`);
+}
+
 /** 列出账户、现在的金额和历史记录的数量。 */
 export async function listAccounts({ db, findProvider }: ManageDeps, currency: DisplayCurrency) {
   const today = toDay(new Date());
@@ -57,6 +71,7 @@ export async function listAccounts({ db, findProvider }: ManageDeps, currency: D
     return {
       ...account,
       provider,
+      warnings: [...account.warnings, ...duplicateWarnings(account, rows)],
       interval: intervalOf(provider, account.schedule),
       /** 有新数据还没有算进金额。 */
       settling: account.computedThrough !== null && account.computedThrough < today,

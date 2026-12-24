@@ -48,6 +48,8 @@ export const accounts = pgTable("accounts", {
   name: text().notNull(),
   /** AES-256-GCM 密文。手动录入没有凭证。 */
   credentials: text(),
+  /** 平台上的账户编号，例如 UID、钱包地址。用来认出重复添加的账户，更新后才有。 */
+  platformIds: jsonb().$type<string[]>().notNull().default([]),
   schedule: syncSchedule().notNull().default("default"),
   status: accountStatus().notNull().default("active"),
   /** 下一次自动更新的时间。为空表示只手动更新，或等待重新连接。 */

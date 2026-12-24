@@ -38,6 +38,7 @@ export const bitget: PositionProvider<Credentials> = {
       ? await unifiedBalances(account, ctx.now, priceOf)
       : await classicBalances(account);
     return {
+      accountIds: [account.key.userId],
       positions: balances
         .filter(({ quantity }) => !quantity.isZero())
         .map((balance) => toPosition(balance, priceOf)),

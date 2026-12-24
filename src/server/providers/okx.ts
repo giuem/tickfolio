@@ -217,12 +217,13 @@ async function flexibleLoan(okx: Okx) {
   ]);
 }
 
-const keyConfig = z.object({ perm: z.string() });
+const keyConfig = z.object({ perm: z.string(), uid: z.string().optional() });
 const PERMISSIONS: Record<string, string> = { trade: "交易", withdraw: "提币" };
 
-async function keyWarnings(okx: Okx) {
-  const { perm } = await okx.single("/api/v5/account/config", keyConfig);
-  return warnPermissions(perm.split(",").flatMap((name) => PERMISSIONS[name] ?? []));
+async function readKey(okx: Okx) {
+  const { perm, uid } = await okx.single("/api/v5/account/config", keyConfig);
+  const warnings = warnPermissions(perm.split(",").flatMap((name) => PERMISSIONS[name] ?? []));
+  return { uid, warnings };
 }
 
 const valuation = z.object({ totalBal: decimalString });
@@ -363,8 +364,8 @@ export const okx: PositionProvider<Credentials> = {
 
   async fetchPositions(ctx) {
     const client = connect(ctx);
-    const [ofKey, ofBills, { totalBal }, ...positions] = await Promise.all([
-      keyWarnings(client),
+    const [key, ofBills, { totalBal }, ...positions] = await Promise.all([
+      readKey(client),
       billWarnings(client, ctx.now),
       client.single("/api/v5/asset/asset-valuation", valuation, { ccy: "USD" }),
       tradingAccount(client),
@@ -377,9 +378,10 @@ export const okx: PositionProvider<Credentials> = {
       flexibleLoan(client),
     ]);
     return {
+      accountIds: key.uid ? [key.uid] : [],
       positions: positions.flat(),
       reportedTotal: { amount: totalBal, currency: "USD" },
-      warnings: [...ofKey, ...ofBills],
+      warnings: [...key.warnings, ...ofBills],
     };
   },
 

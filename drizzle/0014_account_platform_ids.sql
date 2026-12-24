@@ -1,0 +1,1 @@
+ALTER TABLE "accounts" ADD COLUMN "platform_ids" jsonb DEFAULT '[]'::jsonb NOT NULL;

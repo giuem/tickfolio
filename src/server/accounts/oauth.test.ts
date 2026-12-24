@@ -137,6 +137,17 @@ test("拒绝授权和换取失败时不保存账户，state 也作废", async ()
   expect(await deps.db.select().from(oauthRequests)).toEqual([]);
 });
 
+test("授权的是已经添加过的账户时不保存，重新授权自己不算重复", async () => {
+  const { deps, replies, start, finish, connect } = await setup();
+  const payload = Buffer.from(JSON.stringify({ mid: 3162 })).toString("base64url");
+  const token = { access_token: `e30.${payload}.sign`, refresh_token: "r", expires_in: 2592000 };
+  replies[TOKEN] = token;
+  const id = await connect();
+  expect(await finish({ code: "code-2", state: await start() })).toEqual({ error: "duplicate" });
+  expect(await deps.db.select().from(accounts)).toHaveLength(1);
+  expect(await finish({ code: "code-3", state: await start(id) })).toEqual({ connected: id });
+});
+
 test("刷新失败时区分授权失效和网络故障，重新授权后保留历史", async () => {
   const { deps, replies, start, finish, connect, read } = await setup();
   const id = await connect();

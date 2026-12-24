@@ -60,6 +60,7 @@ const GET = `GET ${HOST}/GetStatement`;
 describeProvider(ibkr, {
   credentials,
   replies: { [SEND]: accepted, [GET]: sampleReport },
+  accountIds: ["U1111111", "U2222222"],
   expected: {
     // -5000.25 + 800，加上应计的 5.37。
     "cash:USD": "-4194.88",

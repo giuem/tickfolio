@@ -71,6 +71,8 @@ export function describeProvider<C>(
     replies: Replies;
     /** 键是“类型:代码”，值是各子账户合计。 */
     expected: Record<string, string>;
+    /** 平台上的账户编号。平台不提供的填空数组。 */
+    accountIds: string[];
     /** 平台表示凭证失效和限流的响应，对所有请求生效。 */
     credentialsRejected: Reply;
     rateLimited: Reply;
@@ -100,6 +102,7 @@ export function describeProvider<C>(
     test("返回全部子账户的持仓", async () => {
       const { snapshot } = await run();
       expect(summarize(snapshot.positions)).toEqual(expected);
+      expect(snapshot.accountIds ?? []).toEqual(options.accountIds);
     });
 
     test("任何一个请求失败，整次更新都失败", async () => {
@@ -136,6 +139,7 @@ export function describeProvider<C>(
 export function createMemoryProvider() {
   const state = {
     apiKey: "good-key",
+    accountIds: [] as string[],
     balances: { BTC: "1.5" } as Record<string, string>,
     failWith: undefined as Error | undefined,
     flows: [] as { id: string; at: Date; amount: string }[],
@@ -163,6 +167,7 @@ export function createMemoryProvider() {
       if (state.failWith) throw state.failWith;
       if (credentials.apiKey !== state.apiKey) throw new CredentialsError("API key 已失效。");
       return {
+        accountIds: state.accountIds,
         positions: Object.entries(state.balances).map(([symbol, quantity]) => ({
           instrument: crypto(symbol),
           quantity: new Decimal(quantity),

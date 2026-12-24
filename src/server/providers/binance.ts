@@ -400,6 +400,9 @@ const keyPermissions = z.object({
   enablePortfolioMarginTrading: z.boolean().optional(),
 });
 
+/** 主账户和子账户各有自己的 UID，换 key 也不变。 */
+const accountUid = z.object({ uid: z.string().min(1) });
+
 async function keyWarnings(api: Binance) {
   const key = await api.read("/sapi/v1/account/apiRestrictions", keyPermissions);
   const canTrade =
@@ -812,7 +815,8 @@ export const binance: PositionProvider<Credentials> = {
 
   async fetchPositions(ctx) {
     const api = connect(ctx);
-    const [warnings, wallets, spot, flexible, ...others] = await Promise.all([
+    const [{ uid }, warnings, wallets, spot, flexible, ...others] = await Promise.all([
+      api.read("/api/v3/account", accountUid, { omitZeroBalances: "true" }),
       keyWarnings(api),
       api.read("/sapi/v1/asset/wallet/balance", walletBalances, { quoteAsset: "USDT" }),
       spotAccount(api),
@@ -839,6 +843,7 @@ export const binance: PositionProvider<Credentials> = {
         .map(({ balance }) => ({ asset: "USDT", amount: balance })),
     ];
     return {
+      accountIds: [uid],
       positions: balances.map(holding),
       reportedTotal: {
         amount: Decimal.sum(0, ...wallets.map(({ balance }) => balance)),

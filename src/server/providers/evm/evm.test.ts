@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { beforeEach, describe, expect, test, vi } from "vite-plus/test";
-import { connectAccount } from "../../accounts/sync";
+import { decryptCredentials } from "../../accounts/credentials";
+import { listAccounts } from "../../accounts/manage";
+import { connectAccount, reconnectAccount, reusableInput, syncAccount } from "../../accounts/sync";
 import { accounts, fxRates, instruments, prices } from "../../db/schema";
 import { createTestDb } from "../../db/testing";
 import { getHoldings } from "../../portfolio/holdings";
@@ -15,7 +17,13 @@ import type { PositionProvider } from "../types";
 import { evm } from ".";
 
 vi.mock("node:timers/promises", () => ({ setTimeout: vi.fn(async () => {}) }));
-beforeEach(() => vi.mocked(sleep).mockClear());
+let keys = 0;
+beforeEach(() => {
+  vi.mocked(sleep).mockClear();
+  // 同一个 key 的请求一起排队，所以每个测试用不同的 key。
+  keys += 1;
+  credentials.apiKey = single.apiKey = `zk_sample_0123456789_${keys}`;
+});
 
 // 官方文档示例里的公开地址。
 const FIRST = "0x42b9df65b219b3dd36ff330a4dd8f327a6ada990";
@@ -178,6 +186,7 @@ describeProvider(evm, {
     ]),
     ...wallet(SECOND, [held(ETH, "1"), held(FAKE_USDC, "7", { chain: "base", price: null })]),
   },
+  accountIds: [FIRST, SECOND],
   expected: { "crypto:ETH": "4.234567890123456789", "crypto:USDC": "-1393" },
   credentialsRejected: unauthorized,
   rateLimited: throttled(),
@@ -411,11 +420,97 @@ test("每个地址只发两个请求，请求里没有多余的信息，总额�
   }
 });
 
-test("请求排队发出，每秒不超过 3 次", async () => {
+test("请求排队发出，每秒不超过 2 次", async () => {
   vi.useFakeTimers({ now: new Date("2026-12-24T04:00:00Z"), toFake: ["Date"] });
   await load({ ...wallet(FIRST, []), ...wallet(SECOND, []) }, credentials);
   vi.useRealTimers();
-  expect(waits()).toEqual([350, 700, 1050]);
+  expect(waits()).toEqual([500, 1000, 1500]);
+});
+
+test("几个账户用同一个 key 时一起排队，不同的 key 互不影响", async () => {
+  vi.useFakeTimers({ now: new Date("2026-12-24T04:00:00Z"), toFake: ["Date"] });
+  await Promise.all([
+    load(wallet(FIRST, [])),
+    load(wallet(SECOND, []), { ...single, addresses: SECOND }),
+    load(wallet(PROXY, []), { addresses: PROXY, apiKey: `${single.apiKey}_other` }),
+  ]);
+  vi.useRealTimers();
+  expect(waits().toSorted((a, b) => a - b)).toEqual([500, 500, 1000, 1500]);
+});
+
+describe("请求太快被限流", () => {
+  const NOW = new Date("2026-12-24T04:00:00Z");
+  /** 前几次请求返回 429，之后正常。 */
+  const loadAfter = async (times: number, headers: Record<string, string>) => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    // 等待时让时钟一起往前走。
+    vi.mocked(sleep).mockImplementation(async (delay) => {
+      vi.setSystemTime(Date.now() + delay!);
+    });
+    let left = times;
+    const { fetch, requests } = replay(wallet(FIRST, [held(ETH, "1")]), () => {
+      left -= 1;
+      const { status, body } = throttled();
+      return left >= 0 ? new Response(JSON.stringify(body), { status, headers }) : undefined;
+    });
+    try {
+      const { positions } = await evm.fetchPositions(createContext(single, fetch));
+      return { positions, requests };
+    } finally {
+      vi.mocked(sleep).mockImplementation(async () => {});
+      vi.useRealTimers();
+    }
+  };
+
+  test("等一会儿再试，每次等得更久", async () => {
+    const { positions, requests } = await loadAfter(3, { "RateLimit-Org-Day-Remaining": "1900" });
+    expect(summarize(positions)).toEqual({ "crypto:ETH": "1" });
+    expect(requests).toHaveLength(5);
+    expect(waits()).toEqual([1_000, 2_000, 4_000, 500]);
+  });
+
+  test("平台说了要等多久时，至少等那么久", async () => {
+    await loadAfter(1, { "retry-after": "7" });
+    expect(waits()[0]).toBe(7_000);
+    vi.mocked(sleep).mockClear();
+    credentials.apiKey = single.apiKey = "zk_sample_another";
+    await loadAfter(1, { "RateLimit-Org-Second-Reset": "3" });
+    expect(waits()[0]).toBe(3_000);
+  });
+
+  test("一直被限流时放弃", async () => {
+    const error = await failure(loadAfter(Infinity, {}));
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect(waits()).toEqual([1_000, 2_000, 4_000, 8_000, 16_000]);
+  });
+
+  test("一个地址被限流时，用同一个 key 的其他地址也先停下", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    let isFirst = true;
+    const resumed: (() => void)[] = [];
+    vi.mocked(sleep).mockImplementation(
+      () => new Promise<void>((resolve) => resumed.push(resolve)),
+    );
+    const { fetch, requests } = replay({ ...wallet(FIRST, []), ...wallet(SECOND, []) }, () => {
+      if (!isFirst) return undefined;
+      isFirst = false;
+      return new Response("{}", { status: 429, headers: { "retry-after": "10" } });
+    });
+    const loading = evm.fetchPositions(createContext(credentials, fetch));
+    try {
+      // 第一个地址被限流，第二个地址还在等自己的 500 毫秒。
+      await vi.waitFor(() => expect(waits()).toEqual([500, 10_000]));
+      vi.setSystemTime(NOW.getTime() + 500);
+      resumed.shift()!();
+      await vi.waitFor(() => expect(waits()).toEqual([500, 10_000, 10_000]));
+      expect(requests).toHaveLength(1);
+    } finally {
+      vi.mocked(sleep).mockImplementation(async () => {});
+      for (const resume of resumed) resume();
+      await loading;
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("数据还没有准备好", () => {
@@ -449,7 +544,7 @@ describe("数据还没有准备好", () => {
     const { fetch, requests } = replay(replies, reply);
     const error = await failure(evm.fetchPositions(createContext(single, fetch)));
     expect(error).toBeInstanceOf(TemporaryError);
-    expect(error!.message).toBe("Zerion 还没有准备好第 1 个地址的数据，稍后会重试。");
+    expect(error!.message).toBe("Zerion 还没有准备好这个地址的数据，稍后会重试。");
     expect(requests.length).toBeLessThanOrEqual(25);
     expect(Math.max(0, ...waits())).toBeLessThanOrEqual(120_000);
   });
@@ -483,6 +578,8 @@ describe("错误", () => {
     expect(await retryAt(day)).toEqual([3600, spent]);
     expect(await retryAt({ ...day, ...month })).toEqual([86400, spent]);
     expect(await retryAt({ ...day, "retry-after": "7200" })).toEqual([7200, spent]);
+    const perIp = { "RateLimit-FreeOrgIP-Remaining": "0", "RateLimit-FreeOrgIP-Reset": "1800" };
+    expect(await retryAt(perIp)).toEqual([1800, spent]);
     expect(await retryAt({ "retry-after": "50000" })).toEqual([50000, busy]);
     expect(await retryAt({ ...day, "RateLimit-Org-Day-Remaining": "12" })).toEqual([60, busy]);
     vi.useRealTimers();
@@ -504,7 +601,7 @@ describe("错误", () => {
     }
     const rejected = await fail({ status: 400, body: { errors: [{ title: "", detail }] } });
     expect(rejected).toBeInstanceOf(TemporaryError);
-    expect(rejected!.message).toBe("Zerion 拒绝了第 1 个地址的查询（400）。");
+    expect(rejected!.message).toBe("Zerion 拒绝了这个地址的查询（400）。");
   });
 
   test("响应以后要是分页，不能只取第一页", async () => {
@@ -542,6 +639,55 @@ describe("填写的地址", () => {
     "有一个不对就不接受：%j",
     (text) => expect(parse(text)).toBeUndefined(),
   );
+});
+
+describe("每个地址是一个账户", () => {
+  const replies = {
+    ...wallet(FIRST, [held(ETH, "1")], 1),
+    ...wallet(SECOND, [held(ETH, "2")], 2),
+  };
+  const provider = evm as PositionProvider;
+  const setup = async () => {
+    const { fetch, requests } = replay(replies);
+    const db = await createTestDb();
+    const deps = { db, key: randomBytes(32), fetch, findProvider: () => provider };
+    const connect = (name: string, input: unknown) =>
+      connectAccount(deps, provider, { name }, input);
+    return { deps, connect, requests };
+  };
+  const failOf = async (promise: Promise<unknown>) => (await failure(promise))?.message;
+
+  test("再添加地址时可以沿用已有账户的 key", async () => {
+    const { deps, connect } = await setup();
+    const first = await connect("长期", single);
+    const shared = await reusableInput(deps, provider, first);
+    expect(shared).toEqual({ apiKey: single.apiKey });
+    const second = await connect("日常", { ...shared, addresses: SECOND });
+    const rows = (await deps.db.select().from(accounts)).toSorted((a, b) => a.id - b.id);
+    const saved = rows.map((row) => decryptCredentials(row.credentials!, deps.key));
+    expect(saved).toEqual([single, { ...single, addresses: SECOND }]);
+    expect(rows.map((row) => row.reportedTotal)).toEqual(["1", "2"]);
+    expect(await syncAccount(deps, second)).toBeUndefined();
+    const listed = await listAccounts(deps, "USD");
+    expect(listed.map(({ platformIds }) => platformIds)).toEqual([[FIRST], [SECOND]]);
+  });
+
+  test("一个地址不能添加两次，一个账户不能填几个地址", async () => {
+    const { deps, connect, requests } = await setup();
+    const first = await connect("长期", single);
+    const second = await connect("日常", { ...single, addresses: SECOND });
+    const sent = requests.length;
+    const added = "已经添加过了，是账户“长期”。";
+    const upper = `0x${FIRST.slice(2).toUpperCase()}`;
+    expect(await failOf(connect("又一个", { ...single, addresses: upper }))).toBe(added);
+    expect(await failOf(reconnectAccount(deps, second, single))).toBe(added);
+    expect(await failOf(connect("两个", credentials))).toContain("只能填一个钱包地址");
+    expect(await failOf(reconnectAccount(deps, first, credentials))).toContain("只能填一个");
+    expect(requests).toHaveLength(sent);
+
+    await reconnectAccount(deps, first, single);
+    expect(await deps.db.select().from(accounts)).toHaveLength(2);
+  });
 });
 
 test("从连接到持仓页：DeFi 按净值显示，没有价格的列出来但不计入总额", async () => {
