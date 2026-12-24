@@ -102,7 +102,7 @@ function Content(props: { overview: Overview; now: string }) {
         <div>
           <h1 class="font-medium text-muted">总资产</h1>
           <p class="mt-0.5 mb-1 text-total leading-[1.15] font-semibold tracking-[-0.03em]">
-            <Money value={props.overview.total.value} cents />
+            <Money value={props.overview.total.value} cents="small" />
           </p>
           <Today total={props.overview.total} />
         </div>

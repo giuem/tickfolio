@@ -314,7 +314,7 @@ function Showcase() {
 
       <Section title="金额和涨跌幅">
         <p class="text-total font-semibold tracking-[-0.03em]">
-          <Money value={amount(total)} cents />
+          <Money value={amount(total)} cents="small" />
         </p>
         <Row>
           <For each={["1234567.891", "-9876.54", "0.3", "0"]}>

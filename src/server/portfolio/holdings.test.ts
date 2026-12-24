@@ -1,10 +1,11 @@
+import { eq } from "drizzle-orm";
 import { expect, test } from "vite-plus/test";
 import { addDays, eachDay } from "../calendar";
-import { cashFlows, fxRates } from "../db/schema";
+import { cashFlows, fxRates, instruments, splits } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { InstrumentRef, ProviderPosition } from "../providers/types";
 import { DISPLAY_CURRENCIES, type DisplayCurrency } from "./calculate";
-import { getHoldings } from "./holdings";
+import { getHoldings, withoutQuantities } from "./holdings";
 import { getOverview } from "./overview";
 import { getPerformance } from "./performance";
 import { present } from "./present";
@@ -193,6 +194,75 @@ test("说明没有价格、沿用旧价格和只填了金额的资产", async ()
     ["苹果", "AAPL", "200", null],
     ["MYSTERY", null, "0", { kind: "missing" }],
   ]);
+});
+
+test("给出数量和单价，拆股后按新的数量，隐藏金额时去掉数量", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const account = await portfolio.connect("甲");
+  await account.hold(at("2026-12-08"), [
+    holding(apple, "12.345"),
+    holding(hkd, "500"),
+    holding(unknown, "7"),
+    { instrument: wealth, amount: new Decimal("7000"), amountCurrency: "CNY" },
+    inPool(holding(ether, "2"), "Aave V3"),
+    inPool(holding(usdc, "-1500.5"), "Aave V3"),
+  ]);
+  await portfolio.setPrices(apple, { "2026-12-08": "400", "2026-12-10": "101.5" });
+  await portfolio.setPrices(ether, { "2026-12-10": "3000" });
+  await portfolio.setPrices(usdc, { "2026-12-10": "1" });
+  const [row] = await portfolio.db.select().from(instruments).where(eq(instruments.symbol, "AAPL"));
+  await portfolio.db
+    .insert(splits)
+    .values({ instrumentId: row!.id, effectiveAt: at("2026-12-09", "22:30"), ratio: "4" });
+  await account.recompute();
+
+  const holdings = await read(portfolio);
+  const { assets } = present(holdings, { hidden: false });
+  const units = Object.fromEntries(
+    assets.map(({ name, quantity, price }) => [name, [quantity, price]]),
+  );
+  expect(units).toEqual({
+    苹果: ["49.38", { value: "101.5", currency: "USD" }],
+    港元现金: ["500", null],
+    MYSTERY: ["7", null],
+    银行理财: [null, null],
+    "Aave V3": [null, null],
+  });
+  expect(assets.find(({ name }) => name === "苹果")!.value).toBe("5012.07");
+  expect(assets.find(({ name }) => name === "Aave V3")!.legs).toMatchObject([
+    { symbol: "ETH", quantity: "2", price: { value: "3000", currency: "USD" } },
+    { symbol: "USDC", quantity: "-1500.5", price: { value: "1", currency: "USD" } },
+  ]);
+
+  const hidden = present(withoutQuantities(holdings), { hidden: true });
+  expect(hidden.assets.flatMap((asset) => [asset, ...asset.legs]).map((x) => x.quantity)).toEqual(
+    Array(7).fill(null),
+  );
+});
+
+test("不到 1 美元的算小额资产，没有价格的和存借相抵的仓位不算", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const account = await portfolio.connect("钱包");
+  await account.hold(at("2026-12-10"), [
+    holding(ether, "0.0003"),
+    holding(usdc, "1"),
+    // 不到 1 美元，但超过 1 港元。
+    holding(hkd, "7"),
+    holding(unknown, "5"),
+    inPool(holding(usdc, "900"), "Aave V3"),
+    inPool(holding(usdc, "-899.5"), "Aave V3"),
+    inPool(holding(usdc, "0.2"), "Lido"),
+  ]);
+  await portfolio.setPrices(ether, { "2026-12-10": "3000" });
+  await portfolio.setPrices(usdc, { "2026-12-10": "1" });
+  await account.recompute();
+  for (const currency of DISPLAY_CURRENCIES) {
+    const { assets, dust } = await read(portfolio, currency);
+    const small = assets.filter((asset) => asset.isDust);
+    expect(small.map(({ name }) => name).toSorted()).toEqual(["ETH", "Lido", "港元现金"]);
+    expect(dust.count).toBe(3);
+    expect(dust.value.toString()).toBe(sum(small, (asset) => asset.value));
+  }
 });
 
 test("DeFi 仓位合成一行，列出代币和负债，不和钱包里的同一代币混在一起", async () => {

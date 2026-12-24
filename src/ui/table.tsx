@@ -14,14 +14,14 @@ export interface Column<Row, Group = TableGroup<Row>> {
   group?: (group: Accessor<Group>) => JSX.Element;
   /** 数字列，靠右且不换行。 */
   numeric?: boolean;
-  /** 手机宽度下隐藏。 */
-  hideNarrow?: boolean;
+  /** 手机宽度下隐藏。medium 表示再宽一些、放不下所有列时也隐藏。 */
+  hideNarrow?: boolean | "medium";
 }
 
 const alignment = (column: Pick<Column<never>, "numeric" | "hideNarrow">) => [
   "not-first:pl-4",
   column.numeric ? "text-right whitespace-nowrap" : "text-left",
-  column.hideNarrow && "max-sm:hidden",
+  column.hideNarrow && (column.hideNarrow === "medium" ? "max-md:hidden" : "max-sm:hidden"),
 ];
 
 const groupCellClass = "border-b border-line-strong pt-5.5 pb-2.25 align-top font-semibold";

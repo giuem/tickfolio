@@ -9,8 +9,8 @@ export function Money(props: {
   signed?: boolean;
   /** 按涨跌上色。 */
   colored?: boolean;
-  /** 显示两位小数，小数部分缩小，用于总资产。 */
-  cents?: boolean;
+  /** 显示两位小数。small 把小数部分缩小，用于总资产。 */
+  cents?: "small" | "normal";
 }) {
   const display = useDisplay();
   const parts = () =>
@@ -18,7 +18,7 @@ export function Money(props: {
       currency: display.currency(),
       hidden: display.hidden(),
       signed: props.signed,
-      cents: props.cents,
+      cents: props.cents !== undefined,
     }).split(".");
 
   return (
@@ -30,7 +30,13 @@ export function Money(props: {
     >
       {parts()[0]}
       <Show when={parts()[1]}>
-        <span class="text-[0.55em] font-medium tracking-[-0.01em] text-muted">.{parts()[1]}</span>
+        <span
+          class={
+            props.cents === "small" && "text-[0.55em] font-medium tracking-[-0.01em] text-muted"
+          }
+        >
+          .{parts()[1]}
+        </span>
       </Show>
     </span>
   );

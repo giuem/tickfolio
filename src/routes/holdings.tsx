@@ -1,16 +1,19 @@
-import { createFileRoute, useNavigate } from "@tanstack/solid-router";
+import { createFileRoute, useNavigate, useRouter } from "@tanstack/solid-router";
 import { createServerFn } from "@tanstack/solid-start";
-import { For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { For, Show, createSignal } from "solid-js";
 import { z } from "zod";
 import { getDb } from "~/server/db/client";
-import { currentDisplay } from "~/server/display";
-import { getHoldings } from "~/server/portfolio/holdings";
+import { currentDisplay, currentHideDust } from "~/server/display";
+import { getHoldings, withoutQuantities } from "~/server/portfolio/holdings";
 import { present } from "~/server/portfolio/present";
 import { readConsistently } from "~/server/portfolio/read";
 import { AddSourceLink } from "~/ui/add-source-link";
-import { DisplayScope } from "~/ui/display";
+import { Checkbox } from "~/ui/checkbox";
+import { DisplayScope, useDisplay } from "~/ui/display";
+import { serializeHideDust } from "~/ui/display-cookie";
 import { EmptyPage } from "~/ui/empty-page";
-import { formatDate } from "~/ui/format";
+import { formatDate, formatRounded } from "~/ui/format";
 import { Money } from "~/ui/money";
 import { Percent } from "~/ui/percent";
 import { Segmented } from "~/ui/segmented";
@@ -19,7 +22,8 @@ import { type Column, Table } from "~/ui/table";
 const loadHoldings = createServerFn({ method: "GET" }).handler(async () => {
   const settings = currentDisplay();
   const holdings = await readConsistently(getDb(), (tx) => getHoldings(tx, settings.currency));
-  return { settings, holdings: present(holdings, settings) };
+  const visible = settings.hidden ? withoutQuantities(holdings) : holdings;
+  return { settings, hideDust: currentHideDust(), holdings: present(visible, settings) };
 });
 
 const groupings = [
@@ -77,22 +81,33 @@ function HoldingsPage() {
           />
         }
       >
-        <Content holdings={data().holdings} />
+        <Content holdings={data().holdings} hideDust={data().hideDust} />
       </Show>
     </DisplayScope>
   );
 }
 
-function Content(props: { holdings: Holdings }) {
+function Content(props: { holdings: Holdings; hideDust: boolean }) {
   const search = Route.useSearch();
   const navigate = useNavigate();
+  const router = useRouter();
+  const [hideDust, setHideDust] = createSignal(() => props.hideDust);
+  const changeHideDust = (next: boolean) => {
+    setHideDust(next);
+    document.cookie = serializeHideDust(next);
+    void router.invalidate();
+  };
   const by = (): Grouping => search().by ?? "category";
   const columns = createColumns(by);
   const groups = (): Group[] => [
-    ...props.holdings.groups[by()].map((group) => ({
-      ...group,
-      rows: props.holdings.assets.filter((asset) => asset[by()] === group.key),
-    })),
+    ...props.holdings.groups[by()]
+      .map((group) => ({
+        ...group,
+        rows: props.holdings.assets.filter(
+          (asset) => asset[by()] === group.key && !(hideDust() && asset.isDust),
+        ),
+      }))
+      .filter((group) => group.rows.length > 0),
     ...leftoverGroup(props.holdings.leftover),
   ];
 
@@ -102,7 +117,8 @@ function Content(props: { holdings: Holdings }) {
         <h1 class="text-title font-semibold">
           持仓{" "}
           <span class="font-normal text-muted">
-            {props.holdings.assets.length} 项，共 <Money value={props.holdings.total.value} />
+            {props.holdings.assets.length} 项，共{" "}
+            <Money value={props.holdings.total.value} cents="normal" />
           </span>
         </h1>
         <Segmented
@@ -117,10 +133,25 @@ function Content(props: { holdings: Holdings }) {
       <Show when={props.holdings.since}>
         {(since) => (
           <p class="mt-1 text-caption text-muted">
-            累计收益共 <Money value={props.holdings.total.gain} signed colored />
+            累计收益共 <Money value={props.holdings.total.gain} signed colored cents="normal" />
             ，从 {formatDate(since())}算起，和按成本价算的盈亏不同。
           </p>
         )}
+      </Show>
+      <Show when={props.holdings.dust.count > 0}>
+        <div class="mt-1 w-fit text-caption text-muted">
+          <Checkbox
+            checked={hideDust()}
+            onChange={changeHideDust}
+            label={
+              <>
+                隐藏不到 1 美元的资产（{props.holdings.dust.count} 项，共{" "}
+                <Money value={props.holdings.dust.value} cents="normal" />
+                ，仍计入合计）
+              </>
+            }
+          />
+        </div>
       </Show>
       <div class="mt-4">
         <Table label="持仓" columns={columns} groups={groups()} rowKey={(row) => row.key} />
@@ -153,6 +184,44 @@ function leftoverGroup({ total, cleared, unassigned }: Holdings["leftover"]): Gr
 
 const Nothing = () => <span class="text-muted">—</span>;
 
+/** 隐藏时数量还没有从页面数据里去掉，所以这里也要判断。 */
+function Quantity(props: { value: string | null }) {
+  const display = useDisplay();
+  return (
+    <Show when={!display.hidden()} fallback="••••">
+      <Show when={props.value} fallback={<Nothing />}>
+        {(value) => formatRounded(value())}
+      </Show>
+    </Show>
+  );
+}
+
+const priceText = ({ value, currency }: NonNullable<Asset["price"]>) =>
+  `${formatRounded(value)} ${currency}`;
+
+/** 写成一行的数量 × 单价。 */
+function UnitLine(props: { unit: Pick<Asset, "quantity" | "price">; symbol?: string }) {
+  return (
+    <span class="block text-caption">
+      <Quantity value={props.unit.quantity} /> {props.symbol}
+      <Show when={props.unit.price}>
+        {(price) => <span class="text-muted"> × {priceText(price())}</span>}
+      </Show>
+    </span>
+  );
+}
+
+/** DeFi 仓位里每种代币一行，顺序和名称下面的一致。 */
+function Units(props: { asset: Asset; children: JSX.Element }) {
+  return (
+    <Show when={props.asset.legs.length > 0} fallback={props.children}>
+      <For each={props.asset.legs} keyed={false}>
+        {(leg) => <UnitLine unit={leg()} symbol={leg().symbol} />}
+      </For>
+    </Show>
+  );
+}
+
 const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] => [
   {
     header: "资产",
@@ -164,19 +233,50 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
             {(asset) => <Detail asset={asset()} by={by()} />}
           </Show>
         </span>
+        <Show when={asAsset(row())}>
+          {(asset) => (
+            // 放不下“数量 / 单价”这一列时，写在名称下面。
+            <span class="block text-muted md:hidden">
+              <Units asset={asset()}>
+                <Show when={asset().note?.kind !== "amount_only"}>
+                  <UnitLine unit={asset()} />
+                </Show>
+              </Units>
+            </span>
+          )}
+        </Show>
       </>
     ),
     group: (group) => group().label,
+  },
+  {
+    header: "数量 / 单价",
+    numeric: true,
+    hideNarrow: "medium",
+    cell: (row) => (
+      <Show when={asAsset(row())} fallback={<Nothing />}>
+        {(asset) => (
+          <Units asset={asset()}>
+            <Quantity value={asset().quantity} />
+            <Show when={asset().price}>
+              {(price) => <span class="block text-caption text-muted">{priceText(price())}</span>}
+            </Show>
+          </Units>
+        )}
+      </Show>
+    ),
   },
   {
     header: "金额",
     numeric: true,
     cell: (row) => (
       <Show when={asPriced(row())} fallback={<Nothing />}>
-        {(asset) => <Money value={asset().value} />}
+        {(asset) => <Money value={asset().value} cents="normal" />}
       </Show>
     ),
-    group: (group) => <Show when={group().value}>{(value) => <Money value={value()} />}</Show>,
+    group: (group) => (
+      <Show when={group().value}>{(value) => <Money value={value()} cents="normal" />}</Show>
+    ),
   },
   {
     header: "占比",
@@ -199,7 +299,10 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
     header: "今日",
     numeric: true,
     cell: (row) => (
-      <Show when={asAsset(row())} fallback={<Money value={row().dayGain} signed colored />}>
+      <Show
+        when={asAsset(row())}
+        fallback={<Money value={row().dayGain} signed colored cents="normal" />}
+      >
         {(asset) => (
           <Show when={asset().dayRate} fallback={<Nothing />}>
             {(rate) => <Percent value={rate()} signed colored />}
@@ -207,14 +310,14 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
         )}
       </Show>
     ),
-    group: (group) => <Money value={group().dayGain} signed colored />,
+    group: (group) => <Money value={group().dayGain} signed colored cents="normal" />,
   },
   {
     header: "累计收益",
     numeric: true,
     hideNarrow: true,
-    cell: (row) => <Money value={row().gain} signed colored />,
-    group: (group) => <Money value={group().gain} signed colored />,
+    cell: (row) => <Money value={row().gain} signed colored cents="normal" />,
+    group: (group) => <Money value={group().gain} signed colored cents="normal" />,
   },
 ];
 
@@ -244,7 +347,7 @@ function Detail(props: { asset: Asset; by: Grouping }) {
               {(value) => (
                 <>
                   {value().startsWith("-") && "借 "}
-                  {leg().symbol} <Money value={value().replace("-", "")} />
+                  {leg().symbol} <Money value={value().replace("-", "")} cents="normal" />
                 </>
               )}
             </Show>

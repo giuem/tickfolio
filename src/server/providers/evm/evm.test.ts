@@ -578,8 +578,8 @@ test("从连接到持仓页：DeFi 按净值显示，没有价格的列出来但
       "2500",
       null,
       [
-        { symbol: "ETH", value: "3000" },
-        { symbol: "USDC", value: "-500" },
+        { symbol: "ETH", value: "3000", quantity: "1", price: { value: "3000", currency: "USD" } },
+        { symbol: "USDC", value: "-500", quantity: "-500", price: { value: "1", currency: "USD" } },
       ],
     ],
     ["Meme（Base）", "100", null, []],

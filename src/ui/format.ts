@@ -80,3 +80,12 @@ export function formatNumber(value: string) {
   const grouped = whole.replace(/\B(?=(\d{3})+$)/g, ",");
   return fraction ? `${grouped}.${fraction}` : grouped;
 }
+
+/** 只用来查看的数量和单价。保留两位小数，不到 1 的保留 4 位有效数字，否则 0.0003 个 BTC 会显示成 0.00。 */
+export function formatRounded(value: string) {
+  const number = new Decimal(value);
+  if (number.isZero()) return "0";
+  if (number.abs().gte(1)) return format(number, 2, false, "");
+  const rounded = number.toSignificantDigits(4);
+  return format(rounded, Math.max(rounded.decimalPlaces(), 2), false, "");
+}

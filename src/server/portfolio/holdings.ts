@@ -109,10 +109,15 @@ export type PriceNote =
   | { kind: "amount_only" }
   | { kind: "old"; day: string };
 
-/** DeFi 仓位里的代币，负债为负。没有价格时为空。 */
+/** 一种代币的数量、单价和金额，负债为负。 */
 interface Leg {
   symbol: string;
+  /** 没有价格时为空。 */
   value: Decimal | null;
+  /** 只填了金额时为空。 */
+  quantity: Decimal | null;
+  /** 用资产的计价货币，和持有多少无关，所以隐藏金额时也照常显示。现金没有单价。 */
+  price: { value: string; currency: string } | null;
 }
 
 /** 某个账户在某一处持有的某个资产。 */
@@ -170,7 +175,8 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
     const lot = { ...row, instrument, group: groupOf(row.groupKey), note: null };
     if (!row.value.isZero()) {
       // 刚写入新快照、还没有重算完时，已经卖掉的资产还有金额，先当作持有。
-      lots.push({ ...lot, legs: [{ symbol: instrument.symbol, value: row.value }] });
+      const { symbol } = instrument;
+      lots.push({ ...lot, legs: [{ symbol, value: row.value, quantity: null, price: null }] });
     } else if (row.groupKey && openGroups.has(`${row.accountId}/${row.groupKey}`)) {
       // 还清的借款、领走的奖励，收益仍属于还开着的仓位。
       lots.push({ ...lot, legs: [] });
@@ -181,24 +187,32 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
   for (const [key, places] of positionsOf) {
     const { accountId, instrumentId, groupKey } = places[0]!;
     const instrument = instrumentOf.get(instrumentId)!;
-    const worths = places.map((place) => {
-      const holding = {
-        instrumentId,
-        quantity: place.quantity === null ? null : new Decimal(place.quantity),
-        amount: place.amount === null ? null : new Decimal(place.amount),
-        amountCurrency: place.amountCurrency,
+    const quote = instrument.kind === "cash" ? undefined : market.quote(instrumentId, through);
+    const legs = places.map(({ takenAt, amountCurrency, ...place }): Leg => {
+      const quantity = place.quantity === null ? null : new Decimal(place.quantity);
+      const amount = place.amount === null ? null : new Decimal(place.amount);
+      const holding = { instrumentId, quantity, amount, amountCurrency };
+      return {
+        symbol: instrument.symbol,
+        value: market.value(holding, takenAt, through)?.[currency] ?? null,
+        // 和估值一样换算到价格那一刻，拆股前后都满足数量 × 单价 = 金额。
+        quantity:
+          quantity && quote
+            ? market.quantityAt(instrumentId, quantity, takenAt, quote.asOf)
+            : quantity,
+        price:
+          quantity && quote ? { value: quote.price.toString(), currency: quote.currency } : null,
       };
-      return market.value(holding, place.takenAt, through)?.[currency];
     });
     lots.push({
       ...(figuresOf.get(key) ?? addUp([])),
       accountId,
       instrument,
       group: groupOf(groupKey),
-      note: worths.includes(undefined)
+      note: legs.some((leg) => leg.value === null)
         ? { kind: "missing" }
         : describePrice(places[0]!, instrument, market, through, today),
-      legs: worths.map((worth) => ({ symbol: instrument.symbol, value: worth ?? null })),
+      legs,
     });
   }
 
@@ -212,6 +226,13 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
     gain: sum.gain,
   });
 
+  const oneDollar = market.convert(new Decimal(1), "USD", through)?.[currency];
+  /** 没有价格的不算。DeFi 仓位看每一种代币，因为存款和借款可能刚好抵消。 */
+  const isDust = (legs: readonly Leg[]) =>
+    oneDollar !== undefined &&
+    legs.length > 0 &&
+    legs.every(({ value }) => value?.abs().lt(oneDollar));
+
   /** 普通资产各占一行，同一个 DeFi 仓位里的代币和负债合成一行。 */
   const assets = [
     ...Map.groupBy(lots, ({ accountId, instrument, group }) =>
@@ -220,6 +241,8 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
   ]
     .map(([key, members]) => {
       const { accountId, instrument, group, note } = members[0]!;
+      const legs = members.flatMap((lot) => lot.legs);
+      const only = group ? undefined : legs[0];
       return {
         key,
         ...describe(addUp(members)),
@@ -230,12 +253,13 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
         account: String(accountId),
         accountName: accountName.get(accountId)!,
         note: group ? null : note,
+        /** 不到 1 美元。 */
+        isDust: isDust(legs),
+        /** DeFi 仓位由几种代币组成，写在 legs 里。 */
+        quantity: only?.quantity ?? null,
+        price: only?.price ?? null,
         /** DeFi 仓位里的代币，按金额从高到低。普通资产为空。 */
-        legs: group
-          ? members
-              .flatMap((lot) => lot.legs)
-              .toSorted((a, b) => (b.value ?? ZERO).cmp(a.value ?? ZERO))
-          : [],
+        legs: group ? legs.toSorted((a, b) => (b.value ?? ZERO).cmp(a.value ?? ZERO)) : [],
       };
     })
     .toSorted((a, b) => b.value.cmp(a.value));
@@ -272,6 +296,7 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
     const { dayGain, gain } = addUp(items);
     return { dayGain, gain };
   };
+  const dust = assets.filter((asset) => asset.isDust);
   const unassigned = figures.filter((row) => row.instrumentId === null);
   const clearedNames = cleared
     .filter((lot) => !lot.gain.isZero())
@@ -283,6 +308,7 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
     through,
     total: describe(total),
     assets,
+    dust: { count: dust.length, value: dust.reduce((sum, { value }) => sum.plus(value), ZERO) },
     groups: { category: groupBy("category"), account: groupBy("account") },
     /** 不属于任何现有持仓的收益，加上各分组才等于总收益。 */
     leftover: {
@@ -292,5 +318,16 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
       unassigned: gainsOf(unassigned),
     },
     movers,
+  };
+}
+
+/** 隐藏金额时不给出数量，因为乘上公开的价格就是金额。 */
+export function withoutQuantities<
+  T extends { assets: { quantity: Decimal | null; legs: { quantity: Decimal | null }[] }[] },
+>(holdings: T): T {
+  const strip = <U extends { quantity: Decimal | null }>(item: U) => ({ ...item, quantity: null });
+  return {
+    ...holdings,
+    assets: holdings.assets.map((asset) => ({ ...strip(asset), legs: asset.legs.map(strip) })),
   };
 }

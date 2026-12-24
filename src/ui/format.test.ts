@@ -7,6 +7,7 @@ import {
   formatMoment,
   formatMoney,
   formatPercent,
+  formatRounded,
   sharesOf,
 } from "./format";
 
@@ -52,6 +53,20 @@ test.each([
   ["12.5", { digits: 2 }, "1,250.00%"],
 ] as const)("formatPercent %s %o → %s", (value, options, expected) => {
   expect(formatPercent(value, options)).toBe(expected);
+});
+
+test.each([
+  ["1234.56289012", "1,234.56"],
+  ["20", "20.00"],
+  ["-5000", "−5,000.00"],
+  ["0.04567891", "0.04568"],
+  ["0.00031297", "0.000313"],
+  ["0.5", "0.50"],
+  ["0.99999", "1.00"],
+  ["0.000000001234", "0.000000001234"],
+  ["0", "0"],
+])("formatRounded %s → %s", (value, expected) => {
+  expect(formatRounded(value)).toBe(expected);
 });
 
 test("涨跌按显示精度判断", () => {
