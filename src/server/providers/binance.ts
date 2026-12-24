@@ -518,8 +518,12 @@ async function withdrawals(api: Binance, range: DateRange) {
     );
 }
 
+/** 法币接口没有记录时只返回 total 为 0，不带 data。其他情况缺少 data 仍然算格式不对。 */
 const dataOf = <T>(item: z.ZodType<T>) =>
-  z.object({ data: z.array(item) }).transform(({ data }) => data);
+  z
+    .object({ data: z.array(item).nullish(), total: z.string().optional() })
+    .refine(({ data, total }) => data || total === "0", { path: ["data"] })
+    .transform(({ data }) => data ?? []);
 const byRows = (index: number, rows: number): Query => ({ page: index + 1, rows });
 
 const fiatOrder = z.object({

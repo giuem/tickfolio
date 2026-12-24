@@ -599,6 +599,22 @@ test("刷卡买币算入金，用法币余额买币不算", async () => {
   expect(flows).toEqual([["fiat-purchase:card", "LUNA", "4.462", T]]);
 });
 
+test("法币接口没有记录时不带 data，只有 total 为 0 才当作没有记录", async () => {
+  const read = (extra: object) => {
+    const { fetch } = createHistory({});
+    const fetchMock = async (input: URL | RequestInfo, init?: RequestInit) =>
+      new URL(input as URL).pathname === "/sapi/v1/fiat/payments"
+        ? Response.json({ code: "000000", message: "success", success: true, ...extra })
+        : fetch(input, init);
+    const ctx = createContext(credentials, fetchMock as typeof globalThis.fetch);
+    return binance.fetchCashFlows!(ctx, { from, to });
+  };
+  expect(await read({ total: 0 })).toEqual([]);
+  expect(await read({ total: 0, data: null })).toEqual([]);
+  await expect(read({ total: 1 })).rejects.toThrow("返回格式和预期不同：data");
+  await expect(read({})).rejects.toThrow("返回格式和预期不同：data");
+});
+
 test("C2C 按自己的角色扣手续费，只算完成的", async () => {
   const row = (orderNumber: string, extra: object = {}) => ({
     orderNumber,
