@@ -38,8 +38,12 @@ export type FlexContext = Pick<
   "credentials" | "fetch" | "signal"
 >;
 
-/** 每个 Token 下一次可以请求的时刻。补历史和日常更新可能同时进行，要共用额度。 */
-const readyAt = new Map<string, number>();
+/**
+ * 每个 Token 下一次可以请求的时刻。补历史和日常更新可能同时进行，要共用额度。
+ * 页面代码和启动插件会打包成两份模块，所以放在 globalThis 上。
+ */
+const shared = globalThis as { tickfolioFlexReadyAt?: Map<string, number> };
+const readyAt = (shared.tickfolioFlexReadyAt ??= new Map());
 
 async function waitTurn({ credentials: { token }, signal }: FlexContext) {
   const now = Date.now();

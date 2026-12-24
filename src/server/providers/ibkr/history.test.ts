@@ -20,6 +20,7 @@ import { recomputeStale } from "../../portfolio/recompute";
 import { getProvider } from "../registry";
 import { createContext } from "../testing";
 import type { HistoryDay } from "../types";
+import { downloadReport } from "./flex";
 import { ibkr } from "./index";
 import { settledAt } from "./report";
 import {
@@ -427,6 +428,21 @@ describe("补历史", () => {
     for (const [index, time] of times.entries()) {
       expect((times[index + 10] ?? Infinity) - time).toBeGreaterThan(60_000);
     }
+  });
+
+  test("页面代码和后台任务是两份模块时，也共用额度", async () => {
+    const { server, credentials } = await setup(simulate(FIRST, LAST), LAST);
+    server.times.length = 0;
+    vi.resetModules();
+    const copy = await import("./flex");
+    expect(copy.downloadReport).not.toBe(downloadReport);
+    const ctx = createContext(credentials, server.fetch);
+    for (const download of [downloadReport, copy.downloadReport, downloadReport]) {
+      await download(ctx);
+    }
+    expect(server.times).toHaveLength(6);
+    const gaps = server.times.slice(1).map((time, index) => time - server.times[index]!);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(7_000);
   });
 
   test("只有一部分账户补了历史时，走势图标出从哪天起完整", async () => {

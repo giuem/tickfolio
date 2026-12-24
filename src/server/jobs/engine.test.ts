@@ -8,7 +8,7 @@ import { accounts, snapshots } from "../db/schema";
 import { createTestDatabase } from "../db/testing";
 import { CredentialsError, RateLimitedError } from "../providers/errors";
 import { createMemoryProvider, replay } from "../providers/testing";
-import { JobEngine } from "./engine";
+import { getJobs, JobEngine, replaceJobs } from "./engine";
 
 async function setup() {
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -171,4 +171,31 @@ test("进程崩溃时没做完的任务，重启后重新执行", async () => {
 
   await idle(await start());
   expect(state.calls).toBe(1);
+});
+
+test("热更新重新启动时，先停掉原来的引擎，同时启动几次也只留一个", async () => {
+  const { start } = await setup();
+  const running = new Set<JobEngine>();
+  let most = 0;
+  const create = async () => {
+    const engine = await start();
+    running.add(engine);
+    most = Math.max(most, running.size);
+    const stop = engine.stop.bind(engine);
+    vi.spyOn(engine, "stop").mockImplementation(async (timeout) => {
+      await stop(timeout);
+      running.delete(engine);
+    });
+    return engine;
+  };
+  await Promise.all([replaceJobs(create), replaceJobs(create)]);
+  const last = await replaceJobs(create);
+  expect(most).toBe(1);
+  expect([...running]).toEqual([last]);
+  expect(getJobs()).toBe(last);
+
+  // 有一次启动失败时，不影响下一次。
+  await expect(replaceJobs(() => Promise.reject(new Error("启动失败")))).rejects.toThrow();
+  const recovered = await replaceJobs(create);
+  expect(getJobs()).toBe(recovered);
 });

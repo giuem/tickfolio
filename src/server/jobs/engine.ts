@@ -12,6 +12,8 @@ const SYNC = "sync-account";
 const TICK = 30_000;
 /** 比 Nitro 的停止时限（SERVER_SHUTDOWN_TIMEOUT）短，留时间关闭连接。 */
 const STOP_TIMEOUT = 25_000;
+/** 热更新时等旧的引擎多久。没做完的由新的引擎接着做。 */
+const HANDOVER_TIMEOUT = 3_000;
 const FX_INTERVAL = 6 * 3_600_000;
 const FX_RETRY = 10 * 60_000;
 /** 重算失败多半是数据或程序的问题，不用每一轮都试。 */
@@ -274,10 +276,24 @@ function isBlocked<T extends { blockedUntil: Date | null }>(
 }
 
 /** 启动插件和页面代码可能被打包成两份模块，所以放在 globalThis 上共用同一个实例。 */
-const shared = globalThis as { tickfolioJobs?: JobEngine };
+const shared = globalThis as {
+  tickfolioJobs?: JobEngine;
+  tickfolioHandover?: Promise<unknown>;
+};
 
-export function setJobs(engine: JobEngine | undefined) {
-  shared.tickfolioJobs = engine;
+/**
+ * 停掉原来的引擎，再启动新的。
+ * 开发时每次热更新都会重新执行启动插件，有时同时执行两次，而且不会关闭原来的。
+ * 几个引擎同时运行会重复请求平台，触发限流，所以要排队，保证只有一个在运行。
+ */
+export function replaceJobs(create: () => Promise<JobEngine>) {
+  const previous = shared.tickfolioHandover ?? Promise.resolve();
+  const handover = previous
+    .then(() => shared.tickfolioJobs?.stop(HANDOVER_TIMEOUT))
+    .catch((error: unknown) => console.error("停止原来的后台任务失败", error))
+    .then(async () => (shared.tickfolioJobs = await create()));
+  shared.tickfolioHandover = handover;
+  return handover;
 }
 
 export function getJobs() {
