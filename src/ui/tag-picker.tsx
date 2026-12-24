@@ -9,12 +9,20 @@ import {
   ComboboxTrigger,
 } from "@ui-sdk/solid/combobox";
 import { For, Show, createMemo, createSignal } from "solid-js";
-import { cleanTagName, isCovered, lineageOf, TAG_NAME_MAX, withoutAncestors } from "./tag-tree";
+import {
+  cleanTagName,
+  isCovered,
+  lineageOf,
+  TAG_NAME_MAX,
+  type TagStyle,
+  withoutAncestors,
+} from "./tag-tree";
+import { DOT } from "./tag-icons";
 import { TagLabel } from "./tag-label";
 
-interface Option {
+interface Option extends TagStyle {
   name: string;
-  color: string;
+  own: { color: string | null };
 }
 
 const itemClass =
@@ -28,8 +36,8 @@ export function TagPicker(props: {
   /** 选中的名称，包括新增的。 */
   value: readonly string[];
   onChange: (value: string[]) => void;
-  /** 已有这些标签时，新增的用什么颜色。 */
-  nextColor: (existing: readonly Option[]) => string;
+  /** 各标签自己的颜色是这些时，最上级的新标签用什么颜色。 */
+  nextColor: (existing: readonly (string | null)[]) => string;
 }) {
   const [button, setButton] = createSignal<HTMLButtonElement | null>(null);
   const [query, setQuery] = createSignal("");
@@ -38,7 +46,15 @@ export function TagPicker(props: {
     const options = [...props.options];
     for (const name of props.value.flatMap(lineageOf)) {
       if (options.some((option) => option.name === name)) continue;
-      options.push({ name, color: props.nextColor(options) });
+      const parent = lineageOf(name).at(-2);
+      const above = options.find((option) => option.name === parent);
+      const color = above ? null : props.nextColor(options.map(({ own }) => own.color));
+      options.push({
+        name,
+        color: color ?? above!.color,
+        icon: above?.icon ?? DOT,
+        own: { color },
+      });
     }
     return options;
   });
@@ -67,7 +83,9 @@ export function TagPicker(props: {
         class="-mx-1 flex flex-wrap items-center gap-x-3 rounded-sm px-1 text-left text-caption text-muted hover:bg-sunken hover:text-text"
       >
         <For each={chosen()} keyed={(option) => option.name} fallback="+ 标签">
-          {(option) => <TagLabel name={option().name} color={option().color} />}
+          {(option) => (
+            <TagLabel name={option().name} icon={option().icon} color={option().color} />
+          )}
         </For>
       </ComboboxTrigger>
       <ComboboxContent
@@ -91,7 +109,7 @@ export function TagPicker(props: {
                 disabled={isCovered(option().name, props.value)}
                 class={itemClass}
               >
-                <TagLabel name={option().name} color={option().color} />
+                <TagLabel name={option().name} icon={option().icon} color={option().color} />
                 <Show when={isCovered(option().name, props.value)}>
                   <span class="text-caption whitespace-nowrap text-muted">已包含</span>
                 </Show>

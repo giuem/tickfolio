@@ -28,6 +28,12 @@ export const isCovered = (name: string, names: readonly string[]) =>
 export const withoutAncestors = (names: readonly string[]) =>
   names.filter((name) => !isCovered(name, names));
 
+/** 标签的颜色和图标。 */
+export interface TagStyle {
+  color: string;
+  icon: string;
+}
+
 export type Arranged<T> = T & {
   /** 上级的名称，最上级为空。 */
   parent: string | undefined;

@@ -141,6 +141,7 @@ export async function getInvested(
       name: tag.name,
       label: tag.label,
       color: tag.color,
+      icon: tag.icon,
       /** 在列出的标签里是第几级，从 0 开始。 */
       depth: selected ? tag.depth - selected.depth - 1 : tag.depth,
       ...summaryOf(tag),

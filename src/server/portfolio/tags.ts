@@ -2,14 +2,18 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import type { Database } from "../db/client";
 import { accountTags, contributions, tags } from "../db/schema";
-import { nextColor } from "./tag-colors";
+import { nextColor, TAG_COLORS } from "./tag-colors";
+import { DOT } from "../../ui/tag-icons";
 import {
   arrangeTags,
   isWithin,
   lineageOf,
   TAG_NAME_MAX,
+  type TagStyle,
   withoutAncestors,
 } from "../../ui/tag-tree";
+
+const fallback: TagStyle = { color: TAG_COLORS[0].value, icon: DOT };
 
 /** 所有标签，以及各自有哪些账户。下级紧跟在上级后面。 */
 export async function listTags(db: Database | Transaction) {
@@ -20,10 +24,18 @@ export async function listTags(db: Database | Transaction) {
       members.flatMap(({ tagId, accountId }) => (tagIds.includes(tagId) ? [accountId] : [])),
     ),
   ];
+  const styles = new Map<string | undefined, TagStyle>();
   return rows.map((tag) => {
+    // 上级排在前面，所以已经算好了。
+    const above = styles.get(tag.parent) ?? fallback;
+    const style = { color: tag.color ?? above.color, icon: tag.icon ?? above.icon };
+    styles.set(tag.name, style);
     const tagIds = rows.filter(({ name }) => isWithin(name, tag.name)).map(({ id }) => id);
     return {
       ...tag,
+      ...style,
+      /** 自己设置的颜色和图标，为空表示跟随上级。 */
+      own: { color: tag.color, icon: tag.icon },
       /** 直接加了这个标签的账户。 */
       accountIds: accountsOf([tag.id]),
       /** 自己和所有下级的 id。 */
@@ -36,14 +48,14 @@ export async function listTags(db: Database | Transaction) {
 
 export type Tag = Awaited<ReturnType<typeof listTags>>[number];
 
-/** 新建还没有的标签，包括它们的上级。 */
+/** 新建还没有的标签，包括它们的上级。有上级的跟随上级的颜色和图标。 */
 async function addMissing(tx: Transaction, names: readonly string[]) {
   const existing = await tx.select().from(tags);
   for (const name of names.flatMap(lineageOf)) {
     if (existing.some((tag) => tag.name === name)) continue;
-    const color = nextColor(existing);
+    const color = lineageOf(name).length > 1 ? null : nextColor(existing.map((tag) => tag.color));
     await tx.insert(tags).values({ name, color }).onConflictDoNothing();
-    existing.push({ id: 0, name, color, description: "" });
+    existing.push({ id: 0, name, color, icon: null, description: "" });
   }
 }
 
@@ -65,11 +77,25 @@ async function dropCovered(tx: Transaction) {
 /** 新建或修改标签。改名时下级一起改。返回不能保存的原因。 */
 export function saveTag(
   db: Database,
-  { id, ...values }: { id?: number; name: string; color: string; description: string },
+  {
+    id,
+    ...input
+  }: {
+    id?: number;
+    name: string;
+    /** 颜色和图标为空表示跟随上级。 */
+    color: string | null;
+    icon: string | null;
+    description: string;
+  },
 ): Promise<string | undefined> {
   return db.transaction(async (tx) => {
-    const { name } = values;
+    const { name } = input;
     const existing = await tx.select().from(tags);
+    // 最上级没有可以跟随的，必须有自己的颜色。
+    const isTop = lineageOf(name).length === 1;
+    const color = input.color ?? (isTop ? nextColor(existing.map((tag) => tag.color)) : null);
+    const values = { ...input, color };
     const current = existing.find((tag) => tag.id === id);
     if (id && !current) return "这个标签已经删除了。";
     if (current && name !== current.name && isWithin(name, current.name)) {

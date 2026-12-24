@@ -315,8 +315,10 @@ export const tags = pgTable(
   {
     id: id(),
     name: text().notNull().unique(),
-    /** tokens.css 里 --series-1 到 --series-7 的序号，或者自定义的 #rrggbb。 */
-    color: text().notNull().default("1"),
+    /** tokens.css 里 --series-1 到 --series-7 的序号，或者自定义的 #rrggbb。为空表示跟随上级。 */
+    color: text(),
+    /** tag-icons.ts 里的名称，或者表示圆点的 dot。为空表示跟随上级，没有上级时是圆点。 */
+    icon: text(),
     description: text().notNull().default(""),
   },
   (t) => [check("tags_color_is_valid", sql`${t.color} ~ '^([1-7]|#[0-9a-f]{6})$'`)],

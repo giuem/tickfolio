@@ -9,8 +9,8 @@ export const TAG_COLORS = [
   { value: "7", label: "浅灰" },
 ] as const;
 
-/** 新标签用目前用得最少的预设颜色。 */
-export function nextColor(existing: readonly { color: string }[]): string {
-  const uses = (value: string) => existing.filter(({ color }) => color === value).length;
+/** 最上级的新标签用目前用得最少的预设颜色。existing 是各标签自己的颜色，跟随上级的为空。 */
+export function nextColor(existing: readonly (string | null)[]): string {
+  const uses = (value: string) => existing.filter((color) => color === value).length;
   return TAG_COLORS.map(({ value }) => value).toSorted((a, b) => uses(a) - uses(b))[0]!;
 }

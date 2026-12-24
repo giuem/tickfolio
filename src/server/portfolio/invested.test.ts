@@ -31,7 +31,7 @@ const flowsOf = async ({ db }: Portfolio, tag?: number) =>
   );
 
 async function createTag({ db }: Portfolio, name: string, accountIds: number[]) {
-  expect(await saveTag(db, { name, color: "1", description: "" })).toBeUndefined();
+  expect(await saveTag(db, { name, color: "1", description: "", icon: null })).toBeUndefined();
   const all = await listTags(db);
   for (const accountId of accountIds) {
     const current = all.filter((tag) => tag.accountIds.includes(accountId));
@@ -242,7 +242,7 @@ test("投入按录入那天的汇率换算，每种货币都满足投入 + 已�
 
 test("标签不能重名，还有投入时不能删除", async () => {
   const { portfolio, db, binance, crypto } = await setup();
-  const values = { color: "3", description: "交易所和钱包" };
+  const values = { color: "3", icon: "bitcoin", description: "交易所和钱包" };
   expect(await saveTag(db, { ...values, name: "美股" })).toContain("同名");
   expect(await saveTag(db, { ...values, id: crypto, name: "美股" })).toContain("同名");
   expect(await saveTag(db, { ...values, id: 999, name: "没有" })).toContain("已经删除");
@@ -326,12 +326,41 @@ test("上级标签包含下级的账户和投入，下级不包含上级的", as
   expect((await flowsOf(portfolio, coins.id)).net).toBe("50000");
 });
 
+test("下级默认跟随上级的图标和颜色，也可以单独设置", async () => {
+  const { db, binance, crypto } = await setup();
+  await setAccountTags(db, binance.id, ["加密货币/DeFi/借贷"]);
+  const styles = async () =>
+    (await listTags(db)).map(({ name, icon, color }) => [name, icon, color]);
+  const find = async (name: string) => (await listTags(db)).find((tag) => tag.name === name)!;
+  const save = (id: number, name: string, icon: string | null, color: string | null) =>
+    saveTag(db, { id, name, icon, color, description: "" });
+
+  expect(await save(crypto, "加密货币", "bitcoin", "4")).toBeUndefined();
+  expect(await styles()).toEqual([
+    ["加密货币", "bitcoin", "4"],
+    ["加密货币/DeFi", "bitcoin", "4"],
+    ["加密货币/DeFi/借贷", "bitcoin", "4"],
+    ["美股", "dot", "1"],
+  ]);
+  // 中间一级单独设置后，再下一级跟随它。图标和颜色分开算，圆点也可以单独选。
+  const defi = await find("加密货币/DeFi");
+  expect(await save(defi.id, "加密货币/DeFi", "dot", null)).toBeUndefined();
+  expect((await styles()).slice(1, 3)).toEqual([
+    ["加密货币/DeFi", "dot", "4"],
+    ["加密货币/DeFi/借贷", "dot", "4"],
+  ]);
+  // 变成最上级后没有可以跟随的，分配一个颜色。
+  expect(await save(defi.id, "DeFi", null, null)).toBeUndefined();
+  expect(await find("DeFi")).toMatchObject({ icon: "dot", color: "2", own: { color: "2" } });
+  expect(await find("DeFi/借贷")).toMatchObject({ color: "2", own: { color: null } });
+});
+
 test("改名后两个标签变成上下级时，账户只留下级", async () => {
   const { db, binance, longbridge, crypto, stocks } = await setup();
   await setAccountTags(db, binance.id, ["加密货币", "链上/DeFi", "长期"]);
   await setAccountTags(db, longbridge.id, ["美股", "加密货币"]);
   const chain = (await listTags(db)).find(({ name }) => name === "链上")!;
-  const values = { color: "1", description: "" };
+  const values = { color: "1", description: "", icon: null };
   expect(await saveTag(db, { ...values, id: chain.id, name: "加密货币/链上" })).toBeUndefined();
   const tagsOf = async (accountId: number) =>
     (await listTags(db))
@@ -348,7 +377,7 @@ test("改名后两个标签变成上下级时，账户只留下级", async () =>
 test("上级改名时下级一起改，还有下级时不能删除", async () => {
   const { db, binance, crypto } = await setup();
   await setAccountTags(db, binance.id, ["加密货币/DeFi/借贷"]);
-  const values = { color: "1", description: "" };
+  const values = { color: "1", description: "", icon: null };
   const names = async () => (await listTags(db)).map(({ name }) => name);
 
   expect(await saveTag(db, { ...values, id: crypto, name: "加密货币/币圈" })).toContain("自己下面");

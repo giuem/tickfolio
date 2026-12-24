@@ -16,6 +16,7 @@ import { present } from "./present";
 import { readConsistently } from "./read";
 import { TAG_COLORS } from "./tag-colors";
 import { deleteTag, listTags, saveTag } from "./tags";
+import { DOT, findIcon } from "../../ui/tag-icons";
 
 const id = z.number().int().positive();
 /** 预设颜色的序号，或者自定义的 #rrggbb。 */
@@ -28,12 +29,15 @@ const color = z.union([
 ]);
 type Outcome = { error?: string };
 
+const icon = z.string().refine((name) => name === DOT || findIcon(name) !== undefined);
+
 export const submitTag = createServerFn({ method: "POST" })
   .validator(
     z.object({
       id: id.optional(),
       name: tagName,
-      color,
+      color: color.nullable(),
+      icon: icon.nullable(),
       description: z.string().trim().max(200),
     }),
   )

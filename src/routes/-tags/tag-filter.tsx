@@ -6,7 +6,7 @@ import { TagLabel } from "~/ui/tag-label";
 
 interface Filter {
   tag: number | undefined;
-  tags: Pick<Tag, "id" | "name" | "label" | "color" | "parent">[];
+  tags: Pick<Tag, "id" | "name" | "label" | "color" | "icon" | "parent">[];
 }
 
 /** 按标签筛选整个页面。选中的标签有下级时，下面多一行可以继续选。没有标签时不显示。 */
@@ -23,7 +23,7 @@ export function TagFilter(props: { filter: Filter }) {
     {
       parent: undefined,
       options: [
-        { id: undefined, name: undefined, label: "全部", color: undefined },
+        { id: undefined, name: undefined, label: "全部", color: undefined, icon: undefined },
         ...childrenOf(undefined),
       ],
     },
@@ -57,8 +57,10 @@ export function TagFilter(props: { filter: Filter }) {
                     data-selected={isActive(option().name) ? "" : undefined}
                     class="rounded-control border border-line px-2.5 py-0.75 text-control text-muted hover:text-text data-selected:border-accent data-selected:bg-accent-soft data-selected:font-semibold data-selected:text-text"
                   >
-                    <Show when={option().color} fallback={option().label}>
-                      {(color) => <TagLabel name={option().label} color={color()} />}
+                    <Show when={option().icon} fallback={option().label}>
+                      {(icon) => (
+                        <TagLabel name={option().label} icon={icon()} color={option().color!} />
+                      )}
                     </Show>
                   </Link>
                 )}

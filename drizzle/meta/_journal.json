@@ -113,6 +113,13 @@
       "when": 1798127770479,
       "tag": "0015_drop_covered_account_tags",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798128029395,
+      "tag": "0016_tag_icons",
+      "breakpoints": true
     }
   ]
 }

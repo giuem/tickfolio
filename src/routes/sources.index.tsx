@@ -348,7 +348,7 @@ function SourcesPage() {
               {(tag) => (
                 <li class="flex items-baseline justify-between gap-4 border-b border-line py-2.25">
                   <span style={{ "padding-left": `${tag().depth * 1.25}rem` }}>
-                    <TagLabel name={tag().label} color={tag().color} />
+                    <TagLabel name={tag().label} icon={tag().icon} color={tag().color} />
                     <span class="ml-2 text-caption text-muted">
                       {tag().accountIds.map(nameOf).join("、") ||
                         (tag().scope.length === 0 && "还没有账户")}

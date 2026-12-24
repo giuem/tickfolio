@@ -212,7 +212,7 @@ const tagColumns: Column<TagReturn>[] = [
     cell: (row) => (
       <span style={{ "padding-left": `${row().depth * 1.25}rem` }}>
         <Link to="/" search={{ tag: row().id }} class="text-accent hover:underline">
-          <TagLabel name={row().label} color={row().color} />
+          <TagLabel name={row().label} icon={row().icon} color={row().color} />
         </Link>
       </span>
     ),

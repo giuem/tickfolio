@@ -21,6 +21,7 @@
     "@ui-sdk/solid": "0.1.0-beta.26",
     "decimal.js": "10.6.0",
     "drizzle-orm": "0.45.4",
+    "lucide": "1.96.0",
     "pg": "8.23.1",
     "pg-boss": "12.43.0",
     "sax": "2.0.0",
