@@ -1,0 +1,44 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "security:minimumReleaseAgeNpm", ":prHourlyLimitNone"],
+  "timezone": "Asia/Shanghai",
+  "schedule": ["* 0-5 * * 1"],
+  "platformAutomerge": false,
+  "automergeStrategy": "squash",
+  "customManagers": [
+    {
+      "description": "Dockerfile 里的 Vite+ 版本跟 npm 包一起升",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["ghcr\\.io/voidzero-dev/vite-plus:(?<currentValue>[\\d.]+)"],
+      "depNameTemplate": "vite-plus",
+      "datasourceTemplate": "npm"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "小版本和补丁每周一起升一次，CI 通过后自动合并；大版本单独开 PR，手动合并",
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "dependencies",
+      "automerge": true
+    },
+    {
+      "description": "Vite+ 的几处版本号必须一致，单独一个 PR",
+      "matchPackageNames": ["vite-plus", "@voidzero-dev/vite-plus-core"],
+      "groupName": "vite-plus"
+    },
+    {
+      "description": "Vite+ 镜像的版本由上面的 customManagers 更新",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/voidzero-dev/vite-plus"],
+      "enabled": false
+    },
+    {
+      "description": "Postgres 升大版本要先迁移数据，CI 用的是空库，测不出问题",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["postgres"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    }
+  ]
+}
