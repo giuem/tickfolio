@@ -3,11 +3,14 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   directionOf,
   formatAxis,
+  formatClock,
   formatDate,
+  formatDuration,
   formatMoment,
   formatMoney,
   formatPercent,
   formatRounded,
+  formatUpcoming,
   sharesOf,
 } from "./format";
 
@@ -107,4 +110,33 @@ test.each([
   ["2025-12-31T15:59:00Z", "2025 年 12 月 31 日"],
 ])("%s 显示为%s", (at, expected) => {
   expect(formatMoment(at, "2026-12-24T04:01:00Z")).toBe(expected);
+});
+
+test.each([
+  ["2026-12-22T15:59:00Z", "12 月 22 日 23:59"],
+  ["2026-12-23T12:10:00Z", "昨天 20:10"],
+  ["2026-12-24T04:01:00Z", "今天 12:01"],
+  ["2026-12-24T16:00:00Z", "明天 00:00"],
+  ["2027-01-01T01:30:00Z", "2027 年 1 月 1 日 09:30"],
+])("时刻 %s 显示为%s", (at, expected) => {
+  expect(formatClock(at, "2026-12-24T04:01:00Z")).toBe(expected);
+});
+
+test.each([
+  ["2026-12-24T04:00:00Z", "马上"],
+  ["2026-12-24T04:01:20Z", "1 分钟后"],
+  ["2026-12-24T05:00:00Z", "59 分钟后"],
+  ["2026-12-24T05:01:00Z", "今天 13:01"],
+])("下次 %s 显示为%s", (at, expected) => {
+  expect(formatUpcoming(at, "2026-12-24T04:01:00Z")).toBe(expected);
+});
+
+test.each([
+  [300, "不到 1 秒"],
+  [12_400, "12 秒"],
+  [59_700, "1 分 0 秒"],
+  [185_000, "3 分 5 秒"],
+  [3_900_000, "1 小时 5 分"],
+])("%d 毫秒显示为%s", (duration, expected) => {
+  expect(formatDuration(duration)).toBe(expected);
 });

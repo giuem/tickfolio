@@ -4,8 +4,9 @@ import { dueBackfills, runBackfill } from "../accounts/backfill";
 import { syncAccount, type SyncDeps } from "../accounts/sync";
 import { accounts, fxRates } from "../db/schema";
 import { reconcile } from "../portfolio/reconcile";
-import { recomputeStale } from "../portfolio/recompute";
-import { refreshDuePrices, refreshFxRates } from "../prices/refresh";
+import { listStale, recomputeStale } from "../portfolio/recompute";
+import { expirePrices, listDuePrices, refreshDuePrices, refreshFxRates } from "../prices/refresh";
+import { closeInterruptedRuns, pruneRuns, trackRun } from "./runs";
 
 const SYNC = "sync-account";
 const TICK = 30_000;
@@ -13,6 +14,12 @@ const TICK = 30_000;
 const STOP_TIMEOUT = 25_000;
 const FX_INTERVAL = 6 * 3_600_000;
 const FX_RETRY = 10 * 60_000;
+/** 重算失败多半是数据或程序的问题，不用每一轮都试。 */
+const RECOMPUTE_RETRY = 5 * 60_000;
+const PRUNE_INTERVAL = 24 * 3_600_000;
+
+/** 可以由用户要求马上执行的任务。账户同步和补历史按账户触发，不在这里。 */
+export type RerunKind = "prices" | "rates" | "recompute";
 
 export type SyncRequest =
   | { state: "syncing" }
@@ -28,6 +35,10 @@ export class JobEngine {
   #refreshing: Promise<void> | undefined;
   #backfilling: Promise<void> | undefined;
   #nextFxAt = 0;
+  #nextPruneAt = 0;
+  /** 重算失败的账户什么时候再试。 */
+  readonly #recomputeRetryAt = new Map<number, number>();
+  readonly #requested = new Map<RerunKind, Promise<void>>();
 
   constructor(connectionString: string, deps: SyncDeps) {
     this.#deps = deps;
@@ -36,6 +47,7 @@ export class JobEngine {
   }
 
   async start() {
+    await closeInterruptedRuns(this.#deps.db);
     await this.#boss.start();
     await this.#boss.createQueue(SYNC, {
       // 同一账户在排队、等待重试和执行中合计只有一个任务。
@@ -54,34 +66,95 @@ export class JobEngine {
       this.enqueueDue().catch((error: unknown) => console.error("安排更新失败", error));
       void this.refreshPrices();
       void this.runBackfills();
+      this.#prune().catch((error: unknown) => console.error("清理运行记录失败", error));
     };
     tick();
     this.#timer = setInterval(tick, TICK);
   }
 
+  async #prune() {
+    if (Date.now() < this.#nextPruneAt) return;
+    this.#nextPruneAt = Date.now() + PRUNE_INTERVAL;
+    await pruneRuns(this.#deps.db);
+  }
+
+  /** 停止时没有做完的会在下次启动后接着做，不算出错。 */
+  #report(message: string) {
+    return (error: unknown) => {
+      if (!this.#stopping.signal.aborted) console.error(message, error);
+    };
+  }
+
   /** 更新到时间的价格和汇率。该不该更新由数据库里的时间决定，中断后下一轮会补上，所以不需要排队。 */
   refreshPrices() {
     this.#refreshing ??= this.#refreshPrices()
-      .catch((error: unknown) => console.error("更新价格失败", error))
+      .catch(this.#report("更新价格失败"))
       .finally(() => (this.#refreshing = undefined));
     return this.#refreshing;
   }
 
   async #refreshPrices() {
     const { db, fetch } = this.#deps;
-    const deps = { db, fetch, signal: this.#stopping.signal };
+    const { signal } = this.#stopping;
+    if (signal.aborted) return;
+    const deps = { db, fetch, signal };
     if (Date.now() >= this.#nextFxAt) {
-      const complete = await refreshFxRates(deps);
-      this.#nextFxAt = Date.now() + (complete ? FX_INTERVAL : FX_RETRY);
+      const { problems } = await trackRun(db, { kind: "rates", signal }, () =>
+        refreshFxRates(deps),
+      );
+      this.#nextFxAt = Date.now() + (problems.length === 0 ? FX_INTERVAL : FX_RETRY);
     }
-    await refreshDuePrices(deps);
-    await recomputeStale(this.#deps);
+    const due = await listDuePrices(db);
+    if (due.length > 0) {
+      await trackRun(db, { kind: "prices", signal }, () => refreshDuePrices(deps, due));
+    }
+    await this.#recompute();
+  }
+
+  async #recompute() {
+    const { db } = this.#deps;
+    const stale = (await listStale(db)).filter(
+      ({ id }) => Date.now() >= (this.#recomputeRetryAt.get(id) ?? 0),
+    );
+    if (stale.length === 0) return;
+    const run = { kind: "recompute", signal: this.#stopping.signal } as const;
+    const { failedIds } = await trackRun(db, run, () => recomputeStale(this.#deps, stale));
+    for (const { id } of stale) this.#recomputeRetryAt.delete(id);
+    for (const id of failedIds) this.#recomputeRetryAt.set(id, Date.now() + RECOMPUTE_RETRY);
+  }
+
+  /** 用户要求马上执行，不等它完成。同一种任务还没有做完时不重复执行。 */
+  rerun(kind: RerunKind, { onlyFailed = false } = {}) {
+    if (this.#requested.has(kind)) return;
+    const run = async () => {
+      // 正在进行的一轮会改写下次更新的时间，等它结束再改。
+      await this.#refreshing;
+      if (kind === "prices") await expirePrices(this.#deps.db, { onlyFailed });
+      if (kind === "rates") this.#nextFxAt = 0;
+      if (kind === "recompute") this.#recomputeRetryAt.clear();
+      await this.refreshPrices();
+    };
+    this.#requested.set(
+      kind,
+      run()
+        .catch(this.#report("手动执行任务失败"))
+        .finally(() => this.#requested.delete(kind)),
+    );
+  }
+
+  /** 用户要求过、还没有做完的任务。 */
+  get requested(): RerunKind[] {
+    return [...this.#requested.keys()];
+  }
+
+  get nextRatesAt() {
+    return new Date(Math.max(this.#nextFxAt, Date.now()));
   }
 
   /** 接着补还没补完的历史。进度就是数据库里最早的快照，所以和价格一样不需要排队。 */
   runBackfills() {
     this.#backfilling ??= this.#runBackfills()
-      .catch((error: unknown) => console.error("补历史失败", error))
+      .catch(this.#report("补历史失败"))
       .finally(() => (this.#backfilling = undefined));
     return this.#backfilling;
   }
@@ -90,7 +163,13 @@ export class JobEngine {
     const { signal } = this.#stopping;
     for (const accountId of await dueBackfills(this.#deps.db)) {
       if (signal.aborted) return;
-      await runBackfill({ ...this.#deps, signal }, accountId, (day) => this.settleHistory(day));
+      await trackRun(this.#deps.db, { kind: "backfill", accountId, signal }, async () => {
+        const { saved, error } = await runBackfill({ ...this.#deps, signal }, accountId, (day) =>
+          this.settleHistory(day),
+        );
+        signal.throwIfAborted();
+        return { done: saved, problems: error ? [{ message: error.message }] : [] };
+      });
     }
   }
 
@@ -131,16 +210,20 @@ export class JobEngine {
   async stop(timeout = STOP_TIMEOUT) {
     clearInterval(this.#timer);
     this.#stopping.abort();
-    await Promise.all([this.#refreshing, this.#backfilling]);
+    await Promise.all([this.#refreshing, this.#backfilling, ...this.#requested.values()]);
     await this.#boss.stop({ graceful: true, timeout });
   }
 
   async #sync(accountId: number, signal: AbortSignal) {
     const account = await this.#findAccount(accountId);
     if (!account || !this.#canSync(account) || isBlocked(account)) return;
-    const error = await syncAccount({ ...this.#deps, signal }, accountId);
-    signal.throwIfAborted();
-    if (!error) await this.settleAccount(accountId);
+    await trackRun(this.#deps.db, { kind: "sync", accountId, signal }, async () => {
+      const error = await syncAccount({ ...this.#deps, signal }, accountId);
+      signal.throwIfAborted();
+      if (error) return { done: 0, problems: [{ message: error.message }] };
+      await this.settleAccount(accountId);
+      return { done: 1, problems: [] };
+    });
   }
 
   async #findAccount(accountId: number) {

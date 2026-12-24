@@ -112,6 +112,38 @@ test("所有源都失败时沿用旧价格，过几分钟再试", async () => {
   expect(instrument!.nextPriceAt).toEqual(new Date(NOW.getTime() + 5 * 60_000));
 });
 
+test("记下取不到价格的原因和开始的时间，取到后清空", async () => {
+  const { db, refresh, makeDue } = await setup();
+  const read = async () => {
+    const [row] = await db.select().from(instruments);
+    return { error: row!.priceError, since: row!.priceFailedSince };
+  };
+  const unavailable = { status: 503, body: "" };
+  await refresh({ [YAHOO]: unavailable, [EASTMONEY]: unavailable });
+  const error =
+    "query1.finance.yahoo.com 暂时不可用（503）。push2his.eastmoney.com 暂时不可用（503）。";
+  expect(await read()).toEqual({ error, since: NOW });
+
+  vi.setSystemTime(new Date(NOW.getTime() + 3_600_000));
+  await makeDue();
+  await refresh({ [YAHOO]: unavailable, [EASTMONEY]: unavailable });
+  expect(await read()).toEqual({ error, since: NOW });
+
+  await makeDue();
+  await refresh({ [YAHOO]: yahooReply([1530]) });
+  expect(await read()).toEqual({ error: null, since: null });
+});
+
+test("应用停止时没有取完的价格不算失败", async () => {
+  const { db } = await setup();
+  const signal = AbortSignal.abort();
+  await expect(refreshDuePrices({ db, fetch: replay({}).fetch, signal })).rejects.toThrow();
+  expect((await db.select().from(instruments))[0]).toMatchObject({
+    nextPriceAt: null,
+    priceError: null,
+  });
+});
+
 test("没到时间不重复取，也不取已经不持有的资产", async () => {
   const { hold, refresh, makeDue } = await setup();
   const replies = { [YAHOO]: yahooReply([1530]) };
@@ -251,7 +283,7 @@ test("汇率的两组来源互不影响，USDT 按市场价换算", async () => 
     db,
     fetch: replay({ "GET api.kraken.com/0/public/OHLC": kraken }).fetch,
   });
-  expect(partial).toBe(false);
+  expect(partial).toMatchObject({ done: 1, problems: [{ subject: "法币" }] });
   expect(await staleFrom()).toBe("2026-12-23");
   expect(await db.select().from(fxRates)).toMatchObject([
     { date: "2026-12-23", currency: "USDT", perUsd: "1.001261589603" },
@@ -269,7 +301,7 @@ test("汇率的两组来源互不影响，USDT 按市场价换算", async () => 
       },
     }).fetch,
   });
-  expect(complete).toBe(true);
+  expect(complete).toEqual({ done: 2, problems: [] });
   expect(await staleFrom()).toBe("2026-12-22");
   const rows = await db.select().from(fxRates);
   expect(rows.map((row) => `${row.date} ${row.currency} ${row.perUsd}`).toSorted()).toEqual([

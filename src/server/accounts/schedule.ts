@@ -16,6 +16,12 @@ export function syncInterval(schedule: Account["schedule"], provider: Schedule) 
   return interval && Math.max(interval, provider.minInterval * MINUTE);
 }
 
+/** 还要等多久，例如“5 分钟”。 */
+export function waitFor(retryAt: Date) {
+  const seconds = Math.max(1, Math.ceil((retryAt.getTime() - Date.now()) / 1000));
+  return seconds > 90 ? `${Math.ceil(seconds / 60)} 分钟` : `${seconds} 秒`;
+}
+
 const after = (now: Date, delay: number) => new Date(now.getTime() + delay);
 
 /** 根据这次更新的结果，决定下次什么时候更新。 */

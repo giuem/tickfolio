@@ -1,4 +1,5 @@
-import { and, eq, inArray, isNull, lte, min, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, min, or, sql } from "drizzle-orm";
+import type { Transaction } from "../accounts/snapshots";
 import { addDays, toDay } from "../calendar";
 import type { Database } from "../db/client";
 import {
@@ -11,6 +12,7 @@ import {
   snapshots,
   splits,
 } from "../db/schema";
+import { describeError, type RunResult } from "../jobs/runs";
 import { lockAllAccounts, markPriceChange, markStale } from "../portfolio/stale";
 import { TemporaryError } from "../providers/errors";
 import { fxSourceGroups } from "./fx";
@@ -135,7 +137,7 @@ async function saveHistory(
   });
 }
 
-/** 更新一个资产的价格。所有源都失败时沿用旧价格，稍后再试。 */
+/** 更新一个资产的价格。所有源都失败时沿用旧价格，稍后再试，并返回原因。 */
 async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   const now = new Date();
   const { db } = deps;
@@ -155,43 +157,72 @@ async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
       .set({
         nextPriceAt: nextCheck(instrument, now),
         pricesSince: covered ? instrument.pricesSince : from,
+        priceError: null,
+        priceFailedSince: null,
       })
       .where(eq(instruments.id, instrument.id));
+    return undefined;
   } catch (error) {
+    // 应用正在停止，不是行情源的问题。
+    deps.signal?.throwIfAborted();
+    const message = describeError(error);
     console.error(`${instrument.symbol} 的价格更新失败，沿用旧价格`, error);
     await db
       .update(instruments)
-      .set({ nextPriceAt: new Date(now.getTime() + RETRY_AFTER) })
+      .set({
+        nextPriceAt: new Date(now.getTime() + RETRY_AFTER),
+        priceError: message,
+        priceFailedSince: sql`coalesce(${instruments.priceFailedSince}, ${now.toISOString()}::timestamptz)`,
+      })
       .where(eq(instruments.id, instrument.id));
+    return message;
   }
 }
 
+/** 需要更新价格的资产。已经清仓的不再更新，但至少要取到一次历史价格。 */
+const isWanted = or(sql`${instruments.id} in ${heldInstruments}`, isNull(instruments.pricesSince));
+
+/** 有行情源、需要更新价格的全部资产，不论到没到时间。 */
+export async function listPriced(db: Database | Transaction) {
+  const rows = await db.select().from(instruments).where(isWanted);
+  return rows.filter((instrument) => sourcesFor(instrument).length > 0);
+}
+
+/** 到时间的资产。 */
+export async function listDuePrices(db: Database) {
+  const now = new Date();
+  return (await listPriced(db)).filter(({ nextPriceAt }) => !nextPriceAt || nextPriceAt <= now);
+}
+
+/** 让这些资产马上到时间。 */
+export async function expirePrices(db: Database, { onlyFailed }: { onlyFailed: boolean }) {
+  await db
+    .update(instruments)
+    .set({ nextPriceAt: null })
+    .where(and(isWanted, onlyFailed ? isNotNull(instruments.priceError) : undefined));
+}
+
 /** 更新到时间的资产。 */
-export async function refreshDuePrices(deps: PriceDeps, only?: number[]) {
-  const candidates = await deps.db
-    .select()
-    .from(instruments)
-    .where(
-      only
-        ? inArray(instruments.id, only)
-        : and(
-            // 已经清仓的资产不再更新，但至少要取到一次历史价格。
-            or(sql`${instruments.id} in ${heldInstruments}`, isNull(instruments.pricesSince)),
-            or(isNull(instruments.nextPriceAt), lte(instruments.nextPriceAt, new Date())),
-          ),
-    );
-  const queue = candidates.filter((instrument) => sourcesFor(instrument).length > 0);
-  await Promise.all(
+export async function refreshDuePrices(deps: PriceDeps, due?: InstrumentRow[]): Promise<RunResult> {
+  const queue = [...(due ?? (await listDuePrices(deps.db)))];
+  const result: RunResult = { done: 0, problems: [] };
+  // 停止时等每一路都结束，不留下还在写数据库的。
+  const workers = await Promise.allSettled(
     Array.from({ length: CONCURRENCY }, async () => {
       for (let next = queue.shift(); next; next = queue.shift()) {
-        await refreshInstrument(deps, next);
+        const message = await refreshInstrument(deps, next);
+        if (message) result.problems.push({ subject: next.symbol, message });
+        else result.done += 1;
       }
     }),
   );
+  const broken = workers.find((worker) => worker.status === "rejected");
+  if (broken) throw broken.reason;
+  return result;
 }
 
-/** 更新汇率，返回是否全部成功。某一组失败时沿用旧汇率，不影响另一组。 */
-export async function refreshFxRates(deps: PriceDeps) {
+/** 更新汇率。某一组失败时沿用旧汇率，不影响另一组。 */
+export async function refreshFxRates(deps: PriceDeps): Promise<RunResult> {
   const { db } = deps;
   const now = new Date();
   const ctx: SourceContext = { fetch: deps.fetch, signal: deps.signal, now };
@@ -200,8 +231,8 @@ export async function refreshFxRates(deps: PriceDeps) {
   const [invested] = await db.select({ date: min(contributions.date) }).from(contributions);
   const [start] = [toDay(first?.takenAt ?? now), invested?.date ?? toDay(now)].toSorted();
   const needed = addDays(start!, -LEAD_DAYS);
-  let complete = true;
-  for (const { probe, sources } of fxSourceGroups) {
+  const outcome: RunResult = { done: 0, problems: [] };
+  for (const { name, probe, sources } of fxSourceGroups) {
     const [earliest] = await db
       .select({ day: min(fxRates.date) })
       .from(fxRates)
@@ -239,10 +270,12 @@ export async function refreshFxRates(deps: PriceDeps) {
         const [changedFrom] = changed.toSorted();
         if (changedFrom) await markStale(tx, changedFrom);
       });
+      outcome.done += 1;
     } catch (error) {
-      complete = false;
+      deps.signal?.throwIfAborted();
+      outcome.problems.push({ subject: name, message: describeError(error) });
       console.error("汇率更新失败，沿用旧汇率", error);
     }
   }
-  return complete;
+  return outcome;
 }

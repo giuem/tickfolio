@@ -75,8 +75,9 @@ const tether = tetherSources.map((source): FxSource => ({
 /** 每组独立取数，组内按顺序尝试。probe 是用来判断历史汇率是否取全的货币。 */
 export const fxSourceGroups = [
   {
+    name: "法币",
     probe: "CNY",
     sources: [frankfurter, currencyApi("CNY HKD EUR GBP JPY SGD AUD CAD CHF".split(" "))],
   },
-  { probe: "USDT", sources: [...tether, currencyApi(["USDT"])] },
+  { name: "USDT", probe: "USDT", sources: [...tether, currencyApi(["USDT"])] },
 ];

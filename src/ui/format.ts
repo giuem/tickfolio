@@ -74,6 +74,34 @@ export function formatMoment(at: string, now: string) {
   return sameYear ? formatDate(date).slice(7) : formatDate(date);
 }
 
+/** 具体到分钟的时刻，过去和将来的都可以，例如“明天 07:30”“12 月 22 日 07:30”。 */
+export function formatClock(at: string, now: string) {
+  const [then, current] = [Date.parse(at), Date.parse(now)];
+  const [date = "", time = ""] = toBeijing(then).split("T");
+  const dayAt = (offset: number) => toBeijing(current + offset * 24 * HOUR).slice(0, 10);
+  const nearby = ["昨天", "今天", "明天"][[-1, 0, 1].findIndex((offset) => dayAt(offset) === date)];
+  const sameYear = date.slice(0, 4) === dayAt(0).slice(0, 4);
+  const label = nearby ?? (sameYear ? formatDate(date).slice(7) : formatDate(date));
+  return `${label} ${time.slice(0, 5)}`;
+}
+
+/** 还有多久。已经到时间的显示为“马上”。 */
+export function formatUpcoming(at: string, now: string) {
+  const minutes = Math.ceil((Date.parse(at) - Date.parse(now)) / MINUTE);
+  if (minutes < 1) return "马上";
+  return minutes < 60 ? `${minutes} 分钟后` : formatClock(at, now);
+}
+
+/** 用了多久，单位是毫秒。 */
+export function formatDuration(duration: number) {
+  const seconds = Math.round(duration / 1000);
+  if (seconds < 1) return "不到 1 秒";
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes >= 60) return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
+  return `${minutes} 分 ${seconds % 60} 秒`;
+}
+
 /** 数量和单价。最多保留 8 位小数，去掉末尾的零。 */
 export function formatNumber(value: string) {
   const [whole = "", fraction] = new Decimal(value).toDecimalPlaces(8).toFixed().split(".");

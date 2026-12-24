@@ -1,4 +1,4 @@
-import { createFileRoute, useRouter } from "@tanstack/solid-router";
+import { Link, createFileRoute, useRouter } from "@tanstack/solid-router";
 import { For, Show, createSignal } from "solid-js";
 import { z } from "zod";
 import {
@@ -7,12 +7,12 @@ import {
   replaceCredentials,
 } from "~/server/accounts/functions";
 import { AddSourceLink } from "~/ui/add-source-link";
-import { Button } from "~/ui/button";
+import { Button, buttonVariants } from "~/ui/button";
 import { CredentialFields, FormError, WaitHint } from "./-sources/connect-dialog";
 import { createSubmit } from "./-sources/submit";
 import { tagSchema } from "./-tags/tag-schema";
 
-export const Route = createFileRoute("/settings")({
+export const Route = createFileRoute("/settings/")({
   // 这一页不筛选，保留它是为了回到其他页面时继续按同一个标签筛选。
   validateSearch: z.object({ tag: tagSchema.catch(undefined) }),
   loader: () => loadSharedCredentials(),
@@ -27,6 +27,15 @@ function SettingsPage() {
       <For each={data()} keyed={(shared) => shared.providerId}>
         {(shared) => <SharedCredentialsSection shared={shared()} />}
       </For>
+      <section class="mt-10 max-w-120">
+        <h2 class="font-semibold">后台任务</h2>
+        <p class="mt-1 mb-4 text-muted">
+          账户同步、补历史、价格、汇率和每日数据重算。可以查看运行情况，也可以马上执行。
+        </p>
+        <Link to="/settings/jobs" class={["inline-block", buttonVariants.secondary]}>
+          查看后台任务
+        </Link>
+      </section>
       <form method="post" action="/logout" class="mt-12">
         <Button type="submit" variant="text">
           退出登录

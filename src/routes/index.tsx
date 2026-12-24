@@ -276,6 +276,13 @@ function Freshness(props: {
   now: string;
 }) {
   const stale = () => props.freshness.stale;
+  /** 一直取不到的价格和汇率。偶尔失败会自动重试，不提醒。 */
+  const stuck = () => {
+    const { stuckPrices, stuckRates } = props.freshness;
+    const parts = [stuckPrices > 0 && `${stuckPrices} 个资产的价格`, stuckRates && "汇率"];
+    const what = parts.filter(Boolean).join("和");
+    return what && `${what}很久没有更新`;
+  };
   return (
     <div class="text-right text-caption text-muted">
       <Show when={props.freshness.updatedAt}>
@@ -289,6 +296,15 @@ function Freshness(props: {
               {stale().length === 1
                 ? `${first().name} ${first().problem}`
                 : `${stale().length} 个数据源需要处理`}
+            </Link>
+          </p>
+        )}
+      </Show>
+      <Show when={stuck()}>
+        {(message) => (
+          <p>
+            <Link to="/settings/jobs" class="text-accent hover:underline">
+              {message()}
             </Link>
           </p>
         )}

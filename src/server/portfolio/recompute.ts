@@ -4,6 +4,7 @@ import { addDays, eachDay, startOfDay, toDay } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts, cashFlows, dailyValues, instruments, positions, snapshots } from "../db/schema";
 import { Decimal } from "../decimal";
+import type { RunResult } from "../jobs/runs";
 import type { PositionProvider } from "../providers/types";
 import {
   calculateDays,
@@ -274,20 +275,34 @@ async function saveDerivedFlows(
     });
 }
 
+/** 还没有算到今天的账户，包括有新快照的、价格或汇率有变化的，以及过了零点的。 */
+export function listStale(db: Database | Transaction) {
+  return db
+    .select({ id: accounts.id, name: accounts.name, computedThrough: accounts.computedThrough })
+    .from(accounts)
+    .where(lt(accounts.computedThrough, toDay(new Date())))
+    .orderBy(accounts.id);
+}
+
 /**
- * 补算还没有算到今天的账户，包括有新快照的、价格或汇率有变化的，以及过了零点的。
+ * 补算还没有算到今天的账户，返回结果和失败的账户。
  * 最后算过的那天用的可能是盘中价，所以从那天开始。
  */
-export async function recomputeStale(deps: RecomputeDeps) {
-  const rows = await deps.db
-    .select({ id: accounts.id, computedThrough: accounts.computedThrough })
-    .from(accounts)
-    .where(lt(accounts.computedThrough, toDay(new Date())));
-  for (const { id, computedThrough } of rows) {
+export async function recomputeStale(
+  deps: RecomputeDeps,
+  stale?: Awaited<ReturnType<typeof listStale>>,
+) {
+  const result: RunResult = { done: 0, problems: [] };
+  const failedIds: number[] = [];
+  for (const { id, name, computedThrough } of stale ?? (await listStale(deps.db))) {
     try {
       await recomputeAccount(deps, id, { from: computedThrough! });
+      result.done += 1;
     } catch (error) {
       console.error(`账户 ${id} 的每日数据计算失败，稍后重试`, error);
+      failedIds.push(id);
+      result.problems.push({ subject: name, message: "计算时出现意外错误，稍后会重试。" });
     }
   }
+  return { ...result, failedIds };
 }

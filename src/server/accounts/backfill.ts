@@ -27,11 +27,20 @@ function retryAtOf(error: ProviderError) {
 
 /** 从某天开始补历史。已经在补的改用新的日期。 */
 export async function requestBackfill(db: Database, accountId: number, since: string) {
-  const task = { since, retryAt: null, lastError: null, finishedAt: null };
+  const task = { since, retryAt: null, blockedUntil: null, lastError: null, finishedAt: null };
   await db
     .insert(backfills)
     .values({ accountId, ...task })
     .onConflictDoUpdate({ target: backfills.accountId, set: task });
+}
+
+/** 不等到自动重试的时间，马上可以接着补。平台限流时不改，返回要等到什么时候。 */
+export async function retryBackfill(db: Database, accountId: number, now = new Date()) {
+  const task = eq(backfills.accountId, accountId);
+  const [current] = await db.select().from(backfills).where(task);
+  if (current?.blockedUntil && current.blockedUntil > now) return current.blockedUntil;
+  await db.update(backfills).set({ retryAt: null }).where(task);
+  return undefined;
 }
 
 /** 停止补历史，已经补上的保留。 */
@@ -87,13 +96,13 @@ async function saveDays(db: Database, accountId: number, days: HistoryDay[]) {
 
 /**
  * 接着上次停下的地方往前补，直到补完、出错或收到停止信号。
- * 每保存一批就调用 onSaved，参数是补到的日期。
+ * 每保存一批就调用 onSaved，参数是补到的日期。返回补了几天，以及停下来的原因。
  */
 export async function runBackfill(
   deps: SyncDeps,
   accountId: number,
-  onSaved: (day: string) => Promise<void>,
-) {
+  onSaved: (day: string) => Promise<unknown>,
+): Promise<{ saved: number; error?: ProviderError }> {
   const { db } = deps;
   const task = eq(backfills.accountId, accountId);
   const [current] = await db.select().from(backfills).where(task);
@@ -105,7 +114,8 @@ export async function runBackfill(
     .limit(1);
   const account = await findAccount(deps, accountId);
   const provider = deps.findProvider(account.providerId);
-  if (!current || !earliest || !provider.history) return;
+  let saved = 0;
+  if (!current || !earliest || !provider.history) return { saved };
   const { since } = current;
   const unchanged = and(task, eq(backfills.since, since));
 
@@ -115,6 +125,7 @@ export async function runBackfill(
     if ((await db.$count(backfills, unchanged)) === 0) return false;
     if (days.length === 0) return true;
     const reached = await saveDays(db, accountId, days);
+    saved += days.length;
     days = [];
     // 正在停止时只保存，价格和收益由下次启动后补算。
     if (!deps.signal?.aborted) await onSaved(reached);
@@ -128,21 +139,27 @@ export async function runBackfill(
     const range = { since, before: earliest.takenAt };
     for await (const day of provider.history.fetch(ctx, range)) {
       days.push(day);
-      if (days.length >= BATCH && !(await flush())) return;
+      if (days.length >= BATCH && !(await flush())) return { saved };
     }
     if (await flush()) {
       await db.update(backfills).set({ finishedAt: new Date(), lastError: null }).where(unchanged);
     }
+    return { saved };
   } catch (cause) {
     // 出错之前取到的几天是连续的，先保存。
     await flush();
-    if (deps.signal?.aborted) return;
+    if (deps.signal?.aborted) return { saved };
     const error = toProviderError(cause);
     console.error(`账户 ${accountId}（${provider.name}）补历史失败`, error);
     if (error.kind === "credentials") await recordFailure(deps, account, error);
     await db
       .update(backfills)
-      .set({ retryAt: retryAtOf(error), lastError: error.message })
+      .set({
+        retryAt: retryAtOf(error),
+        blockedUntil: error.kind === "rate_limited" ? error.retryAt : null,
+        lastError: error.message,
+      })
       .where(unchanged);
+    return { saved, error };
   }
 }

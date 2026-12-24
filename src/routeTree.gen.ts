@@ -14,11 +14,12 @@ import { Route as CashFlowsRouteImport } from './routes/cash-flows'
 import { Route as HoldingsRouteImport } from './routes/holdings'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogoutRouteImport } from './routes/logout'
-import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as DevUiRouteImport } from './routes/dev.ui'
 import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
+import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsJobsRouteImport } from './routes/settings.jobs'
 import { Route as SourcesIndexRouteImport } from './routes/sources.index'
 import { Route as SourcesAccountIdRouteImport } from './routes/sources.$accountId'
 
@@ -47,11 +48,6 @@ const LogoutRoute = LogoutRouteImport.update({
   path: '/logout',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SettingsRoute = SettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const SetupRoute = SetupRouteImport.update({
   id: '/setup',
   path: '/setup',
@@ -72,6 +68,16 @@ const OauthCallbackRoute = OauthCallbackRouteImport.update({
   path: '/oauth/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsIndexRoute = SettingsIndexRouteImport.update({
+  id: '/settings/',
+  path: '/settings/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsJobsRoute = SettingsJobsRouteImport.update({
+  id: '/settings/jobs',
+  path: '/settings/jobs',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SourcesIndexRoute = SourcesIndexRouteImport.update({
   id: '/sources/',
   path: '/sources/',
@@ -89,12 +95,13 @@ export interface FileRoutesByFullPath {
   '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
-  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/settings/jobs': typeof SettingsJobsRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/settings/': typeof SettingsIndexRoute
   '/sources/': typeof SourcesIndexRoute
 }
 export interface FileRoutesByTo {
@@ -103,12 +110,13 @@ export interface FileRoutesByTo {
   '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
-  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/settings/jobs': typeof SettingsJobsRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/settings': typeof SettingsIndexRoute
   '/sources': typeof SourcesIndexRoute
 }
 export interface FileRoutesById {
@@ -118,12 +126,13 @@ export interface FileRoutesById {
   '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
-  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/settings/jobs': typeof SettingsJobsRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/settings/': typeof SettingsIndexRoute
   '/sources/': typeof SourcesIndexRoute
 }
 export interface FileRouteTypes {
@@ -134,12 +143,13 @@ export interface FileRouteTypes {
     | '/holdings'
     | '/login'
     | '/logout'
-    | '/settings'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
     | '/oauth/callback'
+    | '/settings/jobs'
     | '/sources/$accountId'
+    | '/settings/'
     | '/sources/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -148,12 +158,13 @@ export interface FileRouteTypes {
     | '/holdings'
     | '/login'
     | '/logout'
-    | '/settings'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
     | '/oauth/callback'
+    | '/settings/jobs'
     | '/sources/$accountId'
+    | '/settings'
     | '/sources'
   id:
     | '__root__'
@@ -162,12 +173,13 @@ export interface FileRouteTypes {
     | '/holdings'
     | '/login'
     | '/logout'
-    | '/settings'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
     | '/oauth/callback'
+    | '/settings/jobs'
     | '/sources/$accountId'
+    | '/settings/'
     | '/sources/'
   fileRoutesById: FileRoutesById
 }
@@ -177,12 +189,13 @@ export interface RootRouteChildren {
   HoldingsRoute: typeof HoldingsRoute
   LoginRoute: typeof LoginRoute
   LogoutRoute: typeof LogoutRoute
-  SettingsRoute: typeof SettingsRoute
   SetupRoute: typeof SetupRoute
   ApiHealthRoute: typeof ApiHealthRoute
   DevUiRoute: typeof DevUiRoute
   OauthCallbackRoute: typeof OauthCallbackRoute
+  SettingsJobsRoute: typeof SettingsJobsRoute
   SourcesAccountIdRoute: typeof SourcesAccountIdRoute
+  SettingsIndexRoute: typeof SettingsIndexRoute
   SourcesIndexRoute: typeof SourcesIndexRoute
 }
 
@@ -223,13 +236,6 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof LogoutRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/settings': {
-      id: '/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof SettingsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/setup': {
       id: '/setup'
       path: '/setup'
@@ -258,6 +264,20 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof OauthCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/': {
+      id: '/settings/'
+      path: '/settings'
+      fullPath: '/settings/'
+      preLoaderRoute: typeof SettingsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/jobs': {
+      id: '/settings/jobs'
+      path: '/settings/jobs'
+      fullPath: '/settings/jobs'
+      preLoaderRoute: typeof SettingsJobsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/sources/': {
       id: '/sources/'
       path: '/sources'
@@ -281,12 +301,13 @@ const rootRouteChildren: RootRouteChildren = {
   HoldingsRoute: HoldingsRoute,
   LoginRoute: LoginRoute,
   LogoutRoute: LogoutRoute,
-  SettingsRoute: SettingsRoute,
   SetupRoute: SetupRoute,
   ApiHealthRoute: ApiHealthRoute,
   DevUiRoute: DevUiRoute,
   OauthCallbackRoute: OauthCallbackRoute,
+  SettingsJobsRoute: SettingsJobsRoute,
   SourcesAccountIdRoute: SourcesAccountIdRoute,
+  SettingsIndexRoute: SettingsIndexRoute,
   SourcesIndexRoute: SourcesIndexRoute,
 }
 export const routeTree = rootRouteImport

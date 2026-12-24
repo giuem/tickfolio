@@ -19,11 +19,12 @@ import { manual } from "../providers/manual";
 import { listProviders } from "../providers/registry";
 import type { InstrumentRef, PositionProvider } from "../providers/types";
 import { itemOf, shortId } from "./account-item";
-import { requestBackfill, stopBackfill } from "./backfill";
+import { requestBackfill, retryBackfill, stopBackfill } from "./backfill";
 import { getSyncDeps } from "./deps";
 import { deleteAccount, intervalOf, listAccounts, setEnabled, updateSettings } from "./manage";
 import { createManualAccount, listManualHoldings, saveManualEntry } from "./manual";
 import { startOAuth } from "./oauth";
+import { waitFor } from "./schedule";
 import { replaceSharedCredentials } from "./shared-credentials";
 import { connectAccount, findAccount, reconnectAccount, reusableInput } from "./sync";
 
@@ -226,9 +227,7 @@ export const syncSource = createServerFn({ method: "POST" })
     const result = await getJobs().requestSync(data.accountId);
     if (result.state === "syncing") return {};
     if (result.state === "unavailable") return { error: "这个账户现在不能更新。" };
-    const seconds = Math.max(1, Math.ceil((result.retryAt.getTime() - Date.now()) / 1000));
-    const wait = seconds > 90 ? `${Math.ceil(seconds / 60)} 分钟` : `${seconds} 秒`;
-    return { error: `刚刚更新过，请过 ${wait}再试。` };
+    return { error: `刚刚更新过，请过 ${waitFor(result.retryAt)}再试。` };
   });
 
 /** 更新所有可以更新的账户。刚更新过的跳过。 */
@@ -271,6 +270,16 @@ export const startBackfill = createServerFn({ method: "POST" })
     if (!deps.findProvider(account.providerId).history) return { error: "这个平台不能补历史。" };
     if (!isPastDay(since)) return { error: PAST_DAY_ERROR };
     await requestBackfill(deps.db, accountId, since);
+    void getJobs().runBackfills();
+    return {};
+  });
+
+/** 上次没有成功的，不等到自动重试的时间，马上接着补。返回不能重试的原因。 */
+export const resumeBackfill = createServerFn({ method: "POST" })
+  .validator(z.object({ accountId }))
+  .handler(async ({ data }): Promise<{ error?: string }> => {
+    const blockedUntil = await retryBackfill(getDb(), data.accountId);
+    if (blockedUntil) return { error: `平台请求过于频繁，请过 ${waitFor(blockedUntil)}再试。` };
     void getJobs().runBackfills();
     return {};
   });

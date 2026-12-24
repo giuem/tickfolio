@@ -39,6 +39,10 @@ export const snapshotSource = pgEnum("snapshot_source", ["sync", "manual", "back
 export const cashFlowSource = pgEnum("cash_flow_source", ["platform", "inferred", "initial"]);
 /** transfer 是投入或取出的钱，income 是收益，existing 是本来就有的资产，不算投入也不算收益。 */
 export const cashFlowCategory = pgEnum("cash_flow_category", ["transfer", "income", "existing"]);
+/** 后台任务的种类：账户同步、补历史、更新价格、更新汇率、重算每日数据。 */
+export const jobKind = pgEnum("job_kind", ["sync", "backfill", "prices", "rates", "recompute"]);
+/** partial 是一部分成功。interrupted 是应用停止时还没有做完。 */
+export const jobOutcome = pgEnum("job_outcome", ["success", "partial", "failure", "interrupted"]);
 export const displayCurrency = pgEnum("display_currency", ["USD", "CNY", "HKD"]);
 
 /** 一个已连接的平台。 */
@@ -78,12 +82,37 @@ export const backfills = pgTable("backfills", {
     .references(() => accounts.id, { onDelete: "cascade" }),
   /** 用户要求从哪天开始。 */
   since: day().notNull(),
-  /** 在此之前不重试。 */
+  /** 在此之前不自动重试。 */
   retryAt: moment(),
+  /** 平台限流，在此之前不再请求，手动重试也一样。 */
+  blockedUntil: moment(),
   lastError: text(),
   /** 已经补到 since，或者平台没有更早的记录。 */
   finishedAt: moment(),
 });
+
+/** 后台任务的运行记录，只用来查看。没有事情可做的那几轮不记。 */
+export const jobRuns = pgTable(
+  "job_runs",
+  {
+    id: id(),
+    kind: jobKind().notNull(),
+    /** 只针对一个账户的任务才有。 */
+    accountId: ref().references(() => accounts.id, { onDelete: "cascade" }),
+    startedAt: moment().notNull(),
+    /** 为空表示正在运行。 */
+    finishedAt: moment(),
+    outcome: jobOutcome(),
+    /** 成功了多少，单位由种类决定：资产、账户、天数。 */
+    done: integer().notNull().default(0),
+    failed: integer().notNull().default(0),
+    error: text(),
+  },
+  (t) => [
+    index("job_runs_kind").on(t.kind, t.id),
+    check("job_runs_has_outcome", sql`(${t.finishedAt} is null) = (${t.outcome} is null)`),
+  ],
+);
 
 /** 已经跳转到平台、还没有返回的授权。 */
 export const oauthRequests = pgTable(
@@ -122,6 +151,10 @@ export const instruments = pgTable(
     nextPriceAt: moment(),
     /** 已经向行情源要过从这天开始的历史价格。 */
     pricesSince: day(),
+    /** 最近一次没有取到价格的原因，取到后清空。 */
+    priceError: text(),
+    /** 从什么时候开始一直取不到价格。 */
+    priceFailedSince: moment(),
   },
   (t) => [
     unique("instruments_identity")
