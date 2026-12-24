@@ -78,6 +78,13 @@
       "when": 1798121507760,
       "tag": "0010_tags_and_contributions",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798122184652,
+      "tag": "0011_tag_colors",
+      "breakpoints": true
     }
   ]
 }

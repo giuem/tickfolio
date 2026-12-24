@@ -122,7 +122,7 @@ export async function getInvested(
     .orderBy(asc(accountId));
   const entries = await listContributions(tx, currency);
   const members = await tx
-    .select({ id: tags.id, name: tags.name, accountId: accountTags.accountId })
+    .select({ id: tags.id, name: tags.name, color: tags.color, accountId: accountTags.accountId })
     .from(tags)
     .innerJoin(accountTags, eq(accountTags.tagId, tags.id))
     .orderBy(asc(tags.id));
@@ -136,6 +136,7 @@ export async function getInvested(
     tags: [...Map.groupBy(members, ({ id }) => id)].map(([id, rows]) => ({
       id,
       name: rows[0]!.name,
+      color: rows[0]!.color,
       ...summaryOf(
         id,
         rows.map((row) => row.accountId),

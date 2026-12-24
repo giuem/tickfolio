@@ -308,10 +308,17 @@ export const dailyValues = pgTable(
 );
 
 /** 用户给账户分的组，例如“加密货币”。一个账户可以有几个标签。 */
-export const tags = pgTable("tags", {
-  id: id(),
-  name: text().notNull().unique(),
-});
+export const tags = pgTable(
+  "tags",
+  {
+    id: id(),
+    name: text().notNull().unique(),
+    /** tokens.css 里 --series-1 到 --series-7 的序号。 */
+    color: integer().notNull().default(1),
+    description: text().notNull().default(""),
+  },
+  (t) => [check("tags_color_in_palette", sql`${t.color} between 1 and 7`)],
+);
 
 export const accountTags = pgTable(
   "account_tags",

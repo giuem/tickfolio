@@ -18,6 +18,7 @@ import { Percent } from "~/ui/percent";
 import { Segmented } from "~/ui/segmented";
 import { ShareBar } from "~/ui/share-bar";
 import { ShareLegend } from "~/ui/share-legend";
+import { TagLabel } from "~/ui/tag-label";
 import { toneClass } from "~/ui/tone";
 import { type Column, Table } from "~/ui/table";
 import { ValueChart } from "~/ui/value-chart";
@@ -210,7 +211,7 @@ const tagColumns: Column<TagReturn>[] = [
     header: "标签",
     cell: (row) => (
       <Link to="/" search={{ tag: row().id }} class="text-accent hover:underline">
-        {row().name}
+        <TagLabel name={row().name} color={row().color} />
       </Link>
     ),
   },

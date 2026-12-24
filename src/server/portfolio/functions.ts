@@ -6,7 +6,7 @@ import { toDay } from "../calendar";
 import { getDb } from "../db/client";
 import { accounts, cashFlowCategory, contributions } from "../db/schema";
 import { currentDisplay } from "../display";
-import { isPastDay, parseNumber, PAST_DAY_ERROR } from "../input";
+import { isPastDay, parseNumber, PAST_DAY_ERROR, tagName } from "../input";
 import { getJobs } from "../jobs/engine";
 import { getProvider } from "../providers/registry";
 import { correctCashFlow, getCashFlows } from "./cash-flows";
@@ -14,17 +14,20 @@ import { CONTRIBUTION_CURRENCIES } from "./currencies";
 import { loadStarts } from "./invested";
 import { present } from "./present";
 import { readConsistently } from "./read";
+import { TAG_COLORS } from "./tag-colors";
 import { deleteTag, listTags, saveTag } from "./tags";
 
 const id = z.number().int().positive();
+const color = z.number().int().min(1).max(TAG_COLORS.length);
 type Outcome = { error?: string };
 
 export const submitTag = createServerFn({ method: "POST" })
   .validator(
     z.object({
       id: id.optional(),
-      name: z.string().trim().min(1).max(20),
-      accountIds: z.array(id),
+      name: tagName,
+      color,
+      description: z.string().trim().max(200),
     }),
   )
   .handler(async ({ data }): Promise<Outcome> => ({ error: await saveTag(getDb(), data) }));

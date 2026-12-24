@@ -7,11 +7,11 @@ import { addDays, toDay } from "../calendar";
 import { getDb } from "../db/client";
 import { accounts, instrumentKind, syncSchedule } from "../db/schema";
 import { currentDisplay } from "../display";
-import { isPastDay, parseNumber, PAST_DAY_ERROR } from "../input";
+import { isPastDay, parseNumber, PAST_DAY_ERROR, tagName } from "../input";
 import { getJobs } from "../jobs/engine";
 import { publicOrigin } from "../origin";
 import { present } from "../portfolio/present";
-import { listTags } from "../portfolio/tags";
+import { listTags, setAccountTags } from "../portfolio/tags";
 import { searchInstruments } from "../prices/search";
 import { sourcesFor } from "../prices/sources";
 import { toProviderError } from "../providers/errors";
@@ -188,8 +188,9 @@ export const syncAllSources = createServerFn({ method: "POST" }).handler(async (
 });
 
 export const saveSourceSettings = createServerFn({ method: "POST" })
-  .validator(settings.extend({ accountId }))
-  .handler(async ({ data: { accountId, ...values } }) => {
+  .validator(settings.extend({ accountId, tags: z.array(tagName).max(20) }))
+  .handler(async ({ data: { accountId, tags, ...values } }) => {
+    await setAccountTags(getDb(), accountId, tags);
     await updateSettings(getSyncDeps(), accountId, values);
   });
 

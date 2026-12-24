@@ -6,7 +6,7 @@ import { correctCashFlow, getCashFlows } from "./cash-flows";
 import { DISPLAY_CURRENCIES, type DisplayCurrency } from "./calculate";
 import { getOverview } from "./overview";
 import { present } from "./present";
-import { deleteTag, listTags, saveTag } from "./tags";
+import { deleteTag, listTags, saveTag, setAccountTags } from "./tags";
 import { at, coin, createPortfolio, holding, stock, usd } from "./testing";
 
 const bitcoin = coin("BTC");
@@ -28,8 +28,13 @@ const flowsOf = async ({ db }: Portfolio, tag?: number) =>
   });
 
 async function createTag({ db }: Portfolio, name: string, accountIds: number[]) {
-  expect(await saveTag(db, { name, accountIds })).toBeUndefined();
-  return (await listTags(db)).find((tag) => tag.name === name)!.id;
+  expect(await saveTag(db, { name, color: 1, description: "" })).toBeUndefined();
+  const all = await listTags(db);
+  for (const accountId of accountIds) {
+    const current = all.filter((tag) => tag.accountIds.includes(accountId));
+    await setAccountTags(db, accountId, [...current.map((tag) => tag.name), name]);
+  }
+  return all.find((tag) => tag.name === name)!.id;
 }
 
 /** 币安 1 BTC，接入时 8 万，现在 9 万。长桥 100 股苹果，接入时 1 万，现在 1.1 万。 */
@@ -207,11 +212,17 @@ test("投入按录入那天的汇率换算，每种货币都满足投入 + 已�
 
 test("标签不能重名，还有投入时不能删除", async () => {
   const { portfolio, db, binance, crypto } = await setup();
-  expect(await saveTag(db, { name: "美股", accountIds: [] })).toContain("同名");
-  expect(await saveTag(db, { id: crypto, name: "美股", accountIds: [] })).toContain("同名");
-  expect(await saveTag(db, { id: crypto, name: "币圈", accountIds: [] })).toBeUndefined();
-  expect((await listTags(db))[0]).toEqual({ id: crypto, name: "币圈", accountIds: [] });
-  await saveTag(db, { id: crypto, name: "币圈", accountIds: [binance.id] });
+  const values = { color: 3, description: "交易所和钱包" };
+  expect(await saveTag(db, { ...values, name: "美股" })).toContain("同名");
+  expect(await saveTag(db, { ...values, id: crypto, name: "美股" })).toContain("同名");
+  expect(await saveTag(db, { ...values, id: 999, name: "没有" })).toContain("已经删除");
+  expect(await saveTag(db, { ...values, id: crypto, name: "币圈" })).toBeUndefined();
+  expect((await listTags(db))[0]).toEqual({
+    ...values,
+    id: crypto,
+    name: "币圈",
+    accountIds: [binance.id],
+  });
   await db
     .insert(contributions)
     .values({ date: "2026-01-01", amount: "1", currency: "USD", tagId: crypto });
@@ -220,4 +231,21 @@ test("标签不能重名，还有投入时不能删除", async () => {
   expect(await deleteTag(db, crypto)).toBeUndefined();
   expect((await listTags(db)).map(({ name }) => name)).toEqual(["美股"]);
   expect((await overviewOf(portfolio)).total.value).toBe("101000");
+});
+
+test("设置账户的标签时，顺便新建还没有的，用得最少的颜色优先", async () => {
+  const { db, binance, longbridge, crypto } = await setup();
+  await setAccountTags(db, binance.id, ["长期", "加密货币", "稳健"]);
+  const read = async () =>
+    (await listTags(db)).map(({ name, color, accountIds }) => [name, color, accountIds]);
+  expect(await read()).toEqual([
+    ["加密货币", 1, [binance.id]],
+    ["美股", 1, [longbridge.id]],
+    ["长期", 2, [binance.id]],
+    ["稳健", 3, [binance.id]],
+  ]);
+  // 去掉的标签仍然保留，其他账户不受影响。
+  await setAccountTags(db, binance.id, []);
+  expect((await listTags(db)).find(({ id }) => id === crypto)!.accountIds).toEqual([]);
+  expect((await read())[1]).toEqual(["美股", 1, [longbridge.id]]);
 });

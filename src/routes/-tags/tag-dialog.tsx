@@ -1,29 +1,30 @@
 import { useRouter } from "@tanstack/solid-router";
-import { For, Show, createSignal, untrack } from "solid-js";
+import { Show, createSignal, untrack } from "solid-js";
 import { removeTag, submitTag } from "~/server/portfolio/functions";
+import { nextColor, TAG_COLORS } from "~/server/portfolio/tag-colors";
 import type { Tag } from "~/server/portfolio/tags";
 import { Button } from "~/ui/button";
-import { Checkbox } from "~/ui/checkbox";
+import { ColorPicker } from "~/ui/color-picker";
 import { Dialog } from "~/ui/dialog";
 import { TextField } from "~/ui/text-field";
 import { FormError } from "../-sources/connect-panel";
 import { createSubmit } from "../-sources/submit";
 
-/** 新建标签，或者修改名称和包含的账户。 */
+/** 新建标签，或者修改名称、颜色和描述。包含哪些账户在数据源的设置里选。 */
 export function TagDialog(props: {
   /** 为空表示新建。 */
   tag: Tag | undefined;
-  accounts: { id: number; name: string }[];
+  tags: Tag[];
   onClose: () => void;
 }) {
   const router = useRouter();
   const { pending, error, submit } = createSubmit();
-  const [name, setName] = createSignal(untrack(() => props.tag?.name ?? ""));
-  const [members, setMembers] = createSignal<number[]>(untrack(() => props.tag?.accountIds ?? []));
-  const toggle = (id: number, checked: boolean) =>
-    setMembers((current) =>
-      checked ? [...current, id] : current.filter((member) => member !== id),
-    );
+  const initial = untrack(
+    () => props.tag ?? { name: "", description: "", color: nextColor(props.tags) },
+  );
+  const [name, setName] = createSignal(initial.name);
+  const [color, setColor] = createSignal(initial.color);
+  const [description, setDescription] = createSignal(initial.description);
   const apply = async (action: () => Promise<{ error?: string }>) => {
     if (!(await submit(action))) return;
     props.onClose();
@@ -34,14 +35,21 @@ export function TagDialog(props: {
       open
       onClose={props.onClose}
       title={props.tag ? `修改“${props.tag.name}”` : "新建标签"}
-      description="一个账户可以有几个标签。"
+      description={props.tag ? undefined : "建好后，在数据源的设置里选给哪些账户用。"}
     >
       <form
         class="grid gap-4"
         onSubmit={(event) => {
           event.preventDefault();
           void apply(() =>
-            submitTag({ data: { id: props.tag?.id, name: name(), accountIds: members() } }),
+            submitTag({
+              data: {
+                id: props.tag?.id,
+                name: name(),
+                color: color(),
+                description: description(),
+              },
+            }),
           );
         }}
       >
@@ -52,21 +60,13 @@ export function TagDialog(props: {
           placeholder="例如 加密货币、美股"
           required
         />
-        <fieldset>
-          <legend class="font-medium">包含的账户</legend>
-          <For
-            each={props.accounts}
-            fallback={<p class="text-muted">还没有账户，可以以后再选。</p>}
-          >
-            {(account) => (
-              <Checkbox
-                label={account.name}
-                checked={members().includes(account.id)}
-                onChange={(checked) => toggle(account.id, checked)}
-              />
-            )}
-          </For>
-        </fieldset>
+        <ColorPicker label="颜色" options={TAG_COLORS} value={color()} onChange={setColor} />
+        <TextField
+          label="描述"
+          value={description()}
+          onChange={setDescription}
+          placeholder="可以不填"
+        />
         <FormError message={error()} />
         <div class="flex justify-between gap-2">
           <Button variant="primary" type="submit" disabled={pending()}>

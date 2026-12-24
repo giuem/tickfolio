@@ -14,3 +14,5 @@ export const isPastDay = (day: string) =>
   z.iso.date().safeParse(day).success && day >= EARLIEST && day <= toDay(new Date());
 
 export const PAST_DAY_ERROR = "日期不能晚于今天，也不能早于 2000 年。";
+
+export const tagName = z.string().trim().min(1).max(20);

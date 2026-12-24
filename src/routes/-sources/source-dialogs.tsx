@@ -8,10 +8,13 @@ import {
   removeSource,
   saveSourceSettings,
 } from "~/server/accounts/functions";
+import { nextColor } from "~/server/portfolio/tag-colors";
+import type { Tag } from "~/server/portfolio/tags";
 import { Button } from "~/ui/button";
 import { Dialog } from "~/ui/dialog";
 import { formatDate } from "~/ui/format";
 import { Select } from "~/ui/select";
+import { TagPicker } from "~/ui/tag-picker";
 import { TextField } from "~/ui/text-field";
 import { BackfillSection } from "./backfill-section";
 import { CredentialFields, FormError, scheduleOptions, WaitHint } from "./connect-panel";
@@ -22,6 +25,9 @@ interface Props {
   provider: ProviderInfo;
   onClose: () => void;
 }
+
+const tagsOf = (source: Source, tags: Tag[]) =>
+  tags.filter((tag) => tag.accountIds.includes(source.id)).map((tag) => tag.name);
 
 /** 填写新的凭证。历史数据不变。 */
 export function ReconnectDialog(props: Props) {
@@ -66,11 +72,12 @@ export function ReconnectDialog(props: Props) {
   );
 }
 
-export function SettingsDialog(props: Props) {
+export function SettingsDialog(props: Props & { tags: Tag[] }) {
   const router = useRouter();
   const { pending, error, submit } = createSubmit();
   const [name, setName] = createSignal(untrack(() => props.source.name));
   const [schedule, setSchedule] = createSignal(untrack(() => props.source.schedule));
+  const [tags, setTags] = createSignal(untrack(() => tagsOf(props.source, props.tags)));
   const [confirming, setConfirming] = createSignal(false);
 
   const apply = async (action: () => Promise<void>) => {
@@ -116,12 +123,20 @@ export function SettingsDialog(props: Props) {
             event.preventDefault();
             void apply(() =>
               saveSourceSettings({
-                data: { accountId: accountId(), name: name(), schedule: schedule() },
+                data: { accountId: accountId(), name: name(), schedule: schedule(), tags: tags() },
               }),
             );
           }}
         >
           <TextField label="名称" value={name()} onChange={setName} required />
+          <TagPicker
+            label="标签"
+            hint="给账户分组，可以选几个。颜色和描述在数据源页下方修改。"
+            options={props.tags}
+            value={tags()}
+            onChange={setTags}
+            nextColor={nextColor}
+          />
           <Show when={!props.source.isManual}>
             <Select
               label="更新频率"

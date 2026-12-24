@@ -14,6 +14,7 @@ import { formatDate, formatMoment } from "~/ui/format";
 import { Money } from "~/ui/money";
 import { Notice } from "~/ui/notice";
 import { type Column, Table } from "~/ui/table";
+import { TagLabel } from "~/ui/tag-label";
 import { isBackfilling } from "./-sources/backfill-section";
 import { ConnectPanel } from "./-sources/connect-panel";
 import { intervalLabel } from "./-sources/labels";
@@ -107,6 +108,11 @@ function SourcesPage() {
             <br />
             <span class="text-caption text-muted">{caption(row())}</span>
           </Show>
+          <span class="flex flex-wrap gap-x-3 text-caption text-muted empty:hidden">
+            <For each={data().tags.filter((tag) => tag.accountIds.includes(row().id))}>
+              {(tag) => <TagLabel name={tag.name} color={tag.color} />}
+            </For>
+          </span>
         </>
       ),
     },
@@ -268,17 +274,20 @@ function SourcesPage() {
             <Button onClick={() => setEditingTag("new")}>新建标签</Button>
           </div>
           <p class="mt-1 text-muted">
-            给账户分组，例如“加密货币”和“美股”。各页面可以按标签筛选，投入也可以按标签录入。
+            在上面每个账户的“设置”里选择标签。各页面可以按标签筛选，投入也可以按标签录入。
           </p>
           <ul class="mt-2 empty:hidden">
             <For each={data().tags} keyed={(tag) => tag.id}>
               {(tag) => (
                 <li class="flex items-baseline justify-between gap-4 border-b border-line py-2.25">
                   <span>
-                    {tag().name}
+                    <TagLabel name={tag().name} color={tag().color} />
                     <span class="ml-2 text-caption text-muted">
                       {tag().accountIds.map(nameOf).join("、") || "还没有账户"}
                     </span>
+                    <Show when={tag().description}>
+                      <span class="block text-caption text-muted">{tag().description}</span>
+                    </Show>
                   </span>
                   <Button variant="text" onClick={() => setEditingTag(tag().id)}>
                     修改
@@ -301,6 +310,7 @@ function SourcesPage() {
           <SettingsDialog
             source={source()}
             provider={providerOf(source())}
+            tags={data().tags}
             onClose={() => setOpened(undefined)}
           />
         )}
@@ -309,7 +319,7 @@ function SourcesPage() {
         {(id) => (
           <TagDialog
             tag={data().tags.find((tag) => tag.id === id)}
-            accounts={data().accounts}
+            tags={data().tags}
             onClose={() => setEditingTag(undefined)}
           />
         )}

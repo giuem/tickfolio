@@ -14,7 +14,7 @@ export interface TagScope {
   tagId: number | undefined;
   scope: Scope;
   /** 可以选的标签。 */
-  tags: { id: number; name: string }[];
+  tags: (typeof tags.$inferSelect)[];
 }
 
 /** 按标签筛选时，要看哪些账户。 */
