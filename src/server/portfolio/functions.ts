@@ -66,12 +66,14 @@ async function loadTargets() {
   return { tags, accounts: listed, since: earliest(listed) };
 }
 
+const FLOWS_PER_PAGE = 10;
+
 export const loadCashFlows = createServerFn({ method: "GET" })
-  .validator(z.object({ limit: z.number().int().max(10_000), tag: id.optional() }))
+  .validator(z.object({ page: id, tag: id.optional() }))
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const result = await readConsistently(getDb(), (tx) =>
-      getCashFlows(tx, { currency: settings.currency, ...data }),
+      getCashFlows(tx, { currency: settings.currency, pageSize: FLOWS_PER_PAGE, ...data }),
     );
     // 录入时填的金额是原文，不会按比例缩放，所以隐藏金额时不给出。
     const flows = settings.hidden

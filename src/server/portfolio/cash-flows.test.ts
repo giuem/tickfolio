@@ -9,8 +9,12 @@ import { at, coin, createPortfolio, holding, usd } from "./testing";
 
 const bitcoin = coin("BTC");
 type Portfolio = Awaited<ReturnType<typeof createPortfolio>>;
-async function list({ db }: Portfolio, currency: "USD" | "CNY" = "USD", limit = 50) {
-  const result = await db.transaction((tx) => getCashFlows(tx, { currency, limit }));
+async function list(
+  { db }: Portfolio,
+  currency: "USD" | "CNY" = "USD",
+  { page = 1, pageSize = 50 } = {},
+) {
+  const result = await db.transaction((tx) => getCashFlows(tx, { currency, page, pageSize }));
   return present(result, { hidden: false });
 }
 
@@ -24,7 +28,7 @@ async function inferredDeposit() {
   return { portfolio, account };
 }
 
-test("按当天的价格和汇率换算，新的在前，合计包含没有列出的", async () => {
+test("按当天的价格和汇率换算，新的在前，合计包含其他页的", async () => {
   const portfolio = await createPortfolio("2026-12-10");
   await portfolio.db
     .insert(fxRates)
@@ -53,9 +57,11 @@ test("按当天的价格和汇率换算，新的在前，合计包含没有列�
   ]);
   const expected = { deposits: "315000", withdrawals: "-160000", net: "155000", count: 4 };
   expect(summary).toMatchObject(expected);
-  const limited = await list(portfolio, "CNY", 1);
-  expect(limited.flows).toHaveLength(1);
-  expect(limited.net).toBe(expected.net);
+  const paged = await list(portfolio, "CNY", { page: 2, pageSize: 3 });
+  expect(paged).toMatchObject({ ...expected, page: 2, pageCount: 2 });
+  expect(paged.flows).toEqual(flows.slice(3));
+  // 超出范围时返回最后一页。
+  expect(await list(portfolio, "CNY", { page: 9, pageSize: 3 })).toEqual(paged);
 });
 
 test("改记为收益后，总览的收益和本金同步变化，改回来后恢复原样", async () => {

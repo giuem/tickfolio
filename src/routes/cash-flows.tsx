@@ -8,21 +8,19 @@ import { DisplayScope, useDisplay } from "~/ui/display";
 import { EmptyPage } from "~/ui/empty-page";
 import { Equation } from "~/ui/equation";
 import { Money } from "~/ui/money";
+import { Pagination } from "~/ui/pagination";
 import { type Column, Table } from "~/ui/table";
 import { ContributionDialog } from "./-cash-flows/contribution-dialog";
 import { categoryLabel, CorrectDialog } from "./-cash-flows/correct-dialog";
 import { TagFilter } from "./-tags/tag-filter";
 import { tagSchema } from "./-tags/tag-schema";
 
-const PAGE_SIZE = 50;
-const countSchema = z.number().int().min(PAGE_SIZE).max(10_000);
-
 export const Route = createFileRoute("/cash-flows")({
   validateSearch: z.object({
-    show: countSchema.optional().catch(undefined),
+    page: z.number().int().positive().optional().catch(undefined),
     tag: tagSchema.catch(undefined),
   }),
-  loaderDeps: ({ search }) => ({ limit: search.show ?? PAGE_SIZE, tag: search.tag }),
+  loaderDeps: ({ search }) => ({ page: search.page ?? 1, tag: search.tag }),
   loader: ({ deps }) => loadCashFlows({ data: deps }),
   component: CashFlowsPage,
 });
@@ -71,7 +69,6 @@ function Content(props: { result: Result; onOpen: (key: string) => void }) {
   const search = Route.useSearch();
   const navigate = useNavigate();
   const columns = createColumns((key) => props.onOpen(key));
-  const remaining = () => props.result.count - props.result.flows.length;
 
   return (
     <>
@@ -102,21 +99,20 @@ function Content(props: { result: Result; onOpen: (key: string) => void }) {
           rowKey={(flow) => flow.key}
         />
       </Show>
-      <Show when={remaining() > 0}>
-        <div class="mt-4 flex items-center gap-3">
-          <Button
-            onClick={() =>
+      <Show when={props.result.pageCount > 1}>
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <span class="text-caption text-muted">共 {props.result.count} 条</span>
+          <Pagination
+            label="出入金分页"
+            page={props.result.page}
+            pageCount={props.result.pageCount}
+            onChange={(page) =>
               navigate({
                 to: "/cash-flows",
-                search: { ...search(), show: props.result.flows.length + PAGE_SIZE },
-                replace: true,
-                resetScroll: false,
+                search: { ...search(), page: page === 1 ? undefined : page },
               })
             }
-          >
-            再显示 {Math.min(PAGE_SIZE, remaining())} 条
-          </Button>
-          <span class="text-caption text-muted">共 {props.result.count} 条</span>
+          />
         </div>
       </Show>
     </>

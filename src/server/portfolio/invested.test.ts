@@ -23,9 +23,12 @@ async function overviewOf(
 }
 
 const flowsOf = async ({ db }: Portfolio, tag?: number) =>
-  present(await db.transaction((tx) => getCashFlows(tx, { currency: "USD", limit: 50, tag })), {
-    hidden: false,
-  });
+  present(
+    await db.transaction((tx) => getCashFlows(tx, { currency: "USD", page: 1, pageSize: 50, tag })),
+    {
+      hidden: false,
+    },
+  );
 
 async function createTag({ db }: Portfolio, name: string, accountIds: number[]) {
   expect(await saveTag(db, { name, color: "1", description: "" })).toBeUndefined();

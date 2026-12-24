@@ -46,7 +46,12 @@ export function TagFilter(props: { filter: Filter }) {
                 {(option) => (
                   <Link
                     to="."
-                    search={(previous: object) => ({ ...previous, tag: option().id })}
+                    // 换了标签就回到第一页。
+                    search={(previous: object) => ({
+                      ...previous,
+                      tag: option().id,
+                      page: undefined,
+                    })}
                     resetScroll={false}
                     // aria-current 由 Link 按网址决定，分不清没有筛选的情况。
                     data-selected={isActive(option().name) ? "" : undefined}

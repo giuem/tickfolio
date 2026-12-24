@@ -13,16 +13,21 @@ import { lockAccount } from "./stale";
 
 export interface CashFlowQuery {
   currency: DisplayCurrency;
-  limit: number;
+  /** 从 1 开始。超出范围时返回最后一页。 */
+  page: number;
+  pageSize: number;
   /** 只看有这个标签的账户，以及录在这个标签上的投入，都包括它的下级。 */
   tag?: number;
 }
 
 /**
  * 手动录入的投入和自动识别的出入金，新的在前，按当天的价格和汇率换算。
- * 合计只算投入和取出的钱，包含全部记录，不只是返回的这些。
+ * 合计只算投入和取出的钱，包含全部记录，不只是这一页。
  */
-export async function getCashFlows(tx: Transaction, { currency, limit, tag }: CashFlowQuery) {
+export async function getCashFlows(
+  tx: Transaction,
+  { currency, page, pageSize, tag }: CashFlowQuery,
+) {
   const { tag: selected, scope, tags } = await resolveTag(tx, tag);
   const rows = await tx
     .select({
@@ -40,7 +45,13 @@ export async function getCashFlows(tx: Transaction, { currency, limit, tag }: Ca
     .innerJoin(accounts, eq(accounts.id, cashFlows.accountId))
     // 归类过、但重算后不再有变化的记录金额为零。
     .where(and(ne(cashFlows.amount, "0"), inScope(cashFlows.accountId, scope)))
-    .orderBy(desc(cashFlows.date), asc(cashFlows.accountId), desc(cashFlows.occurredAt));
+    // 最后按 id 排，时刻相同的记录顺序才固定，翻页时不会重复或漏掉。
+    .orderBy(
+      desc(cashFlows.date),
+      asc(cashFlows.accountId),
+      desc(cashFlows.occurredAt),
+      desc(cashFlows.id),
+    );
   const today = toDay(new Date());
   const ids = [...new Set(rows.map((row) => row.instrumentId))];
   const market = await MarketData.load(tx, ids, rows.at(-1)?.date ?? today, today);
@@ -110,6 +121,8 @@ export async function getCashFlows(tx: Transaction, { currency, limit, tag }: Ca
     if (amount.isPositive()) deposits = deposits.plus(amount);
     else withdrawals = withdrawals.plus(amount);
   }
+  const pageCount = Math.max(1, Math.ceil(flows.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
   return {
     filter: { tag: selected?.id, tags },
     deposits,
@@ -117,7 +130,9 @@ export async function getCashFlows(tx: Transaction, { currency, limit, tag }: Ca
     withdrawals,
     net: deposits.plus(withdrawals),
     count: flows.length,
-    flows: flows.slice(0, limit),
+    page: currentPage,
+    pageCount,
+    flows: flows.slice((currentPage - 1) * pageSize, currentPage * pageSize),
   };
 }
 

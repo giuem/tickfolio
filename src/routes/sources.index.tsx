@@ -54,7 +54,7 @@ export const Route = createFileRoute("/sources/")({
   component: SourcesPage,
 });
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 5;
 
 type Opened = { dialog: "settings" | "reconnect"; id: number };
 
