@@ -286,7 +286,10 @@ test("录入几年前的投入后，把当时起的汇率分批取回来", async
     .values({ date: "2017-01-20", amount: "1", currency: "CNY", accountId: 1 });
   const codes = Array.from({ length: 30 }, (_, index) => `C${String(index).padStart(2, "0")}`);
   const row = Object.fromEntries([...codes, "CNY", "HKD"].map((code) => [code, 7]));
-  const rates = Object.fromEntries(eachDay("2017-01-06", "2026-12-23").map((day) => [day, row]));
+  // 每 5 天一条就超过了一条语句的参数上限，每天都有的话在 CI 上会超时。
+  const days = eachDay("2017-01-06", "2026-12-23").filter((_, index) => index % 5 === 0);
+  const rates = Object.fromEntries(days.map((day) => [day, row]));
+  expect(days.length * 32 * 4).toBeGreaterThan(65_535);
   await refreshFxRates({
     db,
     fetch: replay({ "GET api.frankfurter.dev/v1/2017-01-06..": { base: "USD", rates } }).fetch,
