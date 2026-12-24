@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import { decryptCredentials } from "../../accounts/credentials";
 import { listAccounts } from "../../accounts/manage";
+import { replaceSharedCredentials } from "../../accounts/shared-credentials";
 import { connectAccount, reconnectAccount, reusableInput, syncAccount } from "../../accounts/sync";
 import { accounts, fxRates, instruments, prices } from "../../db/schema";
 import { createTestDb } from "../../db/testing";
@@ -645,6 +647,7 @@ describe("每个地址是一个账户", () => {
   const replies = {
     ...wallet(FIRST, [held(ETH, "1")], 1),
     ...wallet(SECOND, [held(ETH, "2")], 2),
+    ...wallet(PROXY, [], 0),
   };
   const provider = evm as PositionProvider;
   const setup = async () => {
@@ -670,6 +673,46 @@ describe("每个地址是一个账户", () => {
     expect(await syncAccount(deps, second)).toBeUndefined();
     const listed = await listAccounts(deps, "USD");
     expect(listed.map(({ platformIds }) => platformIds)).toEqual([[FIRST], [SECOND]]);
+  });
+
+  test("所有钱包的 key 一起换，新 key 不能用时一个都不改", async () => {
+    const { deps, connect, requests } = await setup();
+    const ids = [
+      await connect("正常", single),
+      await connect("失效", { ...single, addresses: SECOND }),
+      await connect("停用", { ...single, addresses: PROXY }),
+    ];
+    const read = async () =>
+      (await deps.db.select().from(accounts)).toSorted((a, b) => a.id - b.id);
+    const set = (id: number, values: Partial<typeof accounts.$inferInsert>) =>
+      deps.db.update(accounts).set(values).where(eq(accounts.id, id));
+    await set(ids[1]!, { status: "reauth_required", nextSyncAt: null, failureCount: 3 });
+    await set(ids[2]!, { status: "disabled", nextSyncAt: null });
+    const before = await read();
+
+    const rejecting = {
+      ...deps,
+      fetch: replay({}, () => Response.json({}, { status: 401 })).fetch,
+    };
+    const rejected = replaceSharedCredentials(rejecting, provider, { apiKey: "wrong" });
+    expect(await failure(rejected)).toBeInstanceOf(CredentialsError);
+    await expect(replaceSharedCredentials(deps, provider, { apiKey: " " })).rejects.toThrow();
+    expect(await read()).toEqual(before);
+
+    const sent = requests.length;
+    const fresh = { apiKey: `${single.apiKey}_new`, addresses: "不能改地址" };
+    expect(await replaceSharedCredentials(deps, provider, fresh)).toBe(3);
+    // 只试查了一个钱包。
+    expect(requests).toHaveLength(sent + 2);
+    const after = await read();
+    expect(after.map((row) => decryptCredentials(row.credentials!, deps.key))).toEqual(
+      [FIRST, SECOND, PROXY].map((addresses) => ({ apiKey: fresh.apiKey, addresses })),
+    );
+    expect(after.map((row) => row.status)).toEqual(["active", "active", "disabled"]);
+    expect(after[0]!.nextSyncAt).toEqual(before[0]!.nextSyncAt);
+    expect(after[1]).toMatchObject({ failureCount: 0, blockedUntil: null });
+    expect(after[1]!.nextSyncAt).toBeInstanceOf(Date);
+    expect(after[2]!.nextSyncAt).toBeNull();
   });
 
   test("一个地址不能添加两次，一个账户不能填几个地址", async () => {

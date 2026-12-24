@@ -119,6 +119,11 @@ function SourcesPage() {
     await router.invalidate();
   };
   const reconnect = async (source: Source) => {
+    // 几个钱包共用的 key 在设置页一起换。
+    if (providerOf(source).fields.some((field) => field.itemPattern)) {
+      await navigate({ to: "/settings", search: { tag: search().tag } });
+      return;
+    }
     if (providerOf(source).auth !== "oauth") {
       setOpened({ dialog: "reconnect", id: source.id });
       return;
@@ -361,12 +366,6 @@ function SourcesPage() {
           </ul>
         </section>
       </Show>
-
-      <form method="post" action="/logout" class="mt-12">
-        <Button type="submit" variant="text">
-          退出登录
-        </Button>
-      </form>
 
       <Show when={search().adding}>
         <ConnectDialog

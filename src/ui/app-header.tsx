@@ -10,6 +10,7 @@ const pages = [
   { to: "/holdings", label: "持仓" },
   { to: "/cash-flows", label: "出入金" },
   { to: "/sources", label: "数据源" },
+  { to: "/settings", label: "设置" },
 ] as const;
 
 const currencies = (["USD", "CNY", "HKD"] as const).map((value) => ({ value, label: value }));

@@ -1,0 +1,100 @@
+import { createFileRoute, useRouter } from "@tanstack/solid-router";
+import { For, Show, createSignal } from "solid-js";
+import { z } from "zod";
+import {
+  type SharedCredentials,
+  loadSharedCredentials,
+  replaceCredentials,
+} from "~/server/accounts/functions";
+import { AddSourceLink } from "~/ui/add-source-link";
+import { Button } from "~/ui/button";
+import { CredentialFields, FormError, WaitHint } from "./-sources/connect-dialog";
+import { createSubmit } from "./-sources/submit";
+import { tagSchema } from "./-tags/tag-schema";
+
+export const Route = createFileRoute("/settings")({
+  // 这一页不筛选，保留它是为了回到其他页面时继续按同一个标签筛选。
+  validateSearch: z.object({ tag: tagSchema.catch(undefined) }),
+  loader: () => loadSharedCredentials(),
+  component: SettingsPage,
+});
+
+function SettingsPage() {
+  const data = Route.useLoaderData();
+  return (
+    <>
+      <h1 class="text-title font-semibold">设置</h1>
+      <For each={data()} keyed={(shared) => shared.providerId}>
+        {(shared) => <SharedCredentialsSection shared={shared()} />}
+      </For>
+      <form method="post" action="/logout" class="mt-12">
+        <Button type="submit" variant="text">
+          退出登录
+        </Button>
+      </form>
+    </>
+  );
+}
+
+/** 几个账户共用的 API key，在这里一起换掉。 */
+function SharedCredentialsSection(props: { shared: SharedCredentials }) {
+  const router = useRouter();
+  const { pending, slow, error, submit } = createSubmit();
+  const [input, setInput] = createSignal<Record<string, string>>({});
+  const [replaced, setReplaced] = createSignal<number>();
+  const title = () => props.shared.fields.map((field) => field.label).join("、");
+
+  const replace = async () => {
+    setReplaced(undefined);
+    await submit(async () => {
+      const result = await replaceCredentials({
+        data: { providerId: props.shared.providerId, input: input() },
+      });
+      if ("error" in result) return result;
+      setInput({});
+      setReplaced(result.replaced);
+      await router.invalidate();
+    });
+  };
+
+  return (
+    <section class="mt-6 max-w-120">
+      <h2 class="font-semibold">{title()}</h2>
+      <Show
+        when={props.shared.names.length > 0}
+        fallback={
+          <>
+            <p class="mt-1 mb-4 text-muted">
+              还没有{props.shared.providerName}。添加第一个时填写 key，以后都会沿用。
+            </p>
+            <AddSourceLink />
+          </>
+        }
+      >
+        <p class="mt-1 text-muted">
+          {props.shared.names.length} 个{props.shared.providerName}会一起换成新的：
+          {props.shared.names.join("、")}。历史数据不变。
+        </p>
+        <form
+          class="mt-4 grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void replace();
+          }}
+        >
+          <CredentialFields fields={props.shared.fields} values={input()} onChange={setInput} />
+          <FormError message={error()} />
+          <WaitHint show={slow()} />
+          <Show when={replaced()}>
+            {(count) => <p role="status">已经换好，{count()} 个账户都在用新的。</p>}
+          </Show>
+          <div>
+            <Button variant="primary" type="submit" disabled={pending()}>
+              {pending() ? "正在测试…" : "测试并全部替换"}
+            </Button>
+          </div>
+        </form>
+      </Show>
+    </section>
+  );
+}

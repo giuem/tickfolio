@@ -18,12 +18,13 @@ import { toProviderError } from "../providers/errors";
 import { manual } from "../providers/manual";
 import { listProviders } from "../providers/registry";
 import type { InstrumentRef, PositionProvider } from "../providers/types";
-import { shortId } from "./account-item";
+import { itemOf, shortId } from "./account-item";
 import { requestBackfill, stopBackfill } from "./backfill";
 import { getSyncDeps } from "./deps";
 import { deleteAccount, intervalOf, listAccounts, setEnabled, updateSettings } from "./manage";
 import { createManualAccount, listManualHoldings, saveManualEntry } from "./manual";
 import { startOAuth } from "./oauth";
+import { replaceSharedCredentials } from "./shared-credentials";
 import { connectAccount, findAccount, reconnectAccount, reusableInput } from "./sync";
 
 const schedules = syncSchedule.enumValues;
@@ -182,6 +183,41 @@ export const reconnectSource = createServerFn({ method: "POST" })
       return { connected: accountId };
     }),
   );
+
+/** 几个账户共用的凭证，例如 Zerion API key，以及哪些账户在用。 */
+export const loadSharedCredentials = createServerFn().handler(async () => {
+  const rows = await getDb()
+    .select({ name: accounts.name, providerId: accounts.providerId })
+    .from(accounts)
+    .orderBy(accounts.createdAt, accounts.id);
+  return listProviders().flatMap((provider) => {
+    const item = itemOf(provider);
+    if (provider.auth.type !== "fields" || !item) return [];
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      fields: provider.auth.fields.filter((field) => field !== item),
+      names: rows.flatMap(({ name, providerId }) => (providerId === provider.id ? [name] : [])),
+    };
+  });
+});
+
+export type SharedCredentials = Awaited<ReturnType<typeof loadSharedCredentials>>[number];
+
+/** 把一个平台所有账户共用的凭证一起换掉。 */
+export const replaceCredentials = createServerFn({ method: "POST" })
+  .validator(z.object({ providerId: z.string(), input }))
+  .handler(async ({ data }): Promise<{ replaced: number } | { error: string }> => {
+    const deps = getSyncDeps();
+    try {
+      const provider = deps.findProvider(data.providerId);
+      const replaced = await replaceSharedCredentials(deps, provider, data.input);
+      await getJobs().enqueueDue();
+      return { replaced };
+    } catch (error) {
+      return { error: explain(error) };
+    }
+  });
 
 /** 更新一个账户。返回不能更新的原因。 */
 export const syncSource = createServerFn({ method: "POST" })

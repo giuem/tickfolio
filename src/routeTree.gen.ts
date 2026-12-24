@@ -14,6 +14,7 @@ import { Route as CashFlowsRouteImport } from './routes/cash-flows'
 import { Route as HoldingsRouteImport } from './routes/holdings'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogoutRouteImport } from './routes/logout'
+import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as DevUiRouteImport } from './routes/dev.ui'
@@ -44,6 +45,11 @@ const LoginRoute = LoginRouteImport.update({
 const LogoutRoute = LogoutRouteImport.update({
   id: '/logout',
   path: '/logout',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupRoute = SetupRouteImport.update({
@@ -83,6 +89,7 @@ export interface FileRoutesByFullPath {
   '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
+  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
@@ -96,6 +103,7 @@ export interface FileRoutesByTo {
   '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
+  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
@@ -110,6 +118,7 @@ export interface FileRoutesById {
   '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
+  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
@@ -125,6 +134,7 @@ export interface FileRouteTypes {
     | '/holdings'
     | '/login'
     | '/logout'
+    | '/settings'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
@@ -138,6 +148,7 @@ export interface FileRouteTypes {
     | '/holdings'
     | '/login'
     | '/logout'
+    | '/settings'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
@@ -151,6 +162,7 @@ export interface FileRouteTypes {
     | '/holdings'
     | '/login'
     | '/logout'
+    | '/settings'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
@@ -165,6 +177,7 @@ export interface RootRouteChildren {
   HoldingsRoute: typeof HoldingsRoute
   LoginRoute: typeof LoginRoute
   LogoutRoute: typeof LogoutRoute
+  SettingsRoute: typeof SettingsRoute
   SetupRoute: typeof SetupRoute
   ApiHealthRoute: typeof ApiHealthRoute
   DevUiRoute: typeof DevUiRoute
@@ -208,6 +221,13 @@ declare module '@tanstack/solid-router' {
       path: '/logout'
       fullPath: '/logout'
       preLoaderRoute: typeof LogoutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup': {
@@ -261,6 +281,7 @@ const rootRouteChildren: RootRouteChildren = {
   HoldingsRoute: HoldingsRoute,
   LoginRoute: LoginRoute,
   LogoutRoute: LogoutRoute,
+  SettingsRoute: SettingsRoute,
   SetupRoute: SetupRoute,
   ApiHealthRoute: ApiHealthRoute,
   DevUiRoute: DevUiRoute,
