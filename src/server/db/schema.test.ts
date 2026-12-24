@@ -78,18 +78,18 @@ test("同一账户的平台流水号只能出现一次，不同账户互不影�
   );
 });
 
-test("投入要算在一个标签或者一个账户上，不能都填或都不填", async () => {
+test("投入可以算在标签或账户上，也可以都不填，但不能都填", async () => {
   const db = await createTestDb();
   const account = await insertAccount(db);
   const [tag] = await db.insert(tags).values({ name: "加密货币" }).returning();
   const row = { date: "2026-12-24", amount: "100", currency: "CNY" };
-  const targets = { tagId: tag!.id, accountId: account.id };
-  for (const target of [{}, targets]) {
-    await expect(db.insert(contributions).values({ ...row, ...target })).rejects.toMatchObject(
-      violates("contributions_has_one_target"),
-    );
+  const both = { tagId: tag!.id, accountId: account.id };
+  await expect(db.insert(contributions).values({ ...row, ...both })).rejects.toMatchObject(
+    violates("contributions_has_one_target"),
+  );
+  for (const target of [{}, { tagId: tag!.id }, { accountId: account.id }]) {
+    await db.insert(contributions).values({ ...row, ...target });
   }
-  await db.insert(contributions).values({ ...row, tagId: tag!.id });
 });
 
 test("持仓可以只有金额，但不能数量和金额都没有", async () => {

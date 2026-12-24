@@ -24,6 +24,11 @@ const periods = [
   { value: "past", label: "接入以前" },
   { value: "later", label: "接入以后" },
 ] as const;
+const targetHints: Record<string, string> = {
+  none: "只计入总投入，不算在任何标签上。",
+  tag: "计入总投入和这个标签。",
+  account: "计入总投入，以及这个账户的每个标签。",
+};
 const currencyNames: Record<ContributionCurrency, string> = {
   CNY: "人民币",
   USD: "美元",
@@ -45,22 +50,26 @@ export function ContributionDialog(props: {
   const router = useRouter();
   const { pending, slow, error, submit } = createSubmit();
   const options = () => [
-    ...props.targets.tags.map((tag) => ({ ...tag, value: `tag/${tag.id}`, label: tag.name })),
+    { value: "none", label: "不指定", since: props.targets.since },
+    ...props.targets.tags.map((tag) => ({
+      ...tag,
+      value: `tag/${tag.id}`,
+      label: `标签：${tag.name}`,
+    })),
     ...props.targets.accounts.map((account) => ({
       ...account,
       value: `account/${account.id}`,
-      label: `只算 ${account.name}`,
+      label: `账户：${account.name}`,
     })),
   ];
   const initial = untrack(() => {
     const entry = props.flow?.entry;
-    const target = entry
-      ? entry.tagId === null
+    const tagId = entry ? entry.tagId : props.tag;
+    const target = tagId
+      ? `tag/${tagId}`
+      : entry?.accountId
         ? `account/${entry.accountId}`
-        : `tag/${entry.tagId}`
-      : props.tag
-        ? `tag/${props.tag}`
-        : (options()[0]?.value ?? "");
+        : "none";
     return {
       target,
       amount: entry?.amount.replace("-", "") ?? "",
@@ -101,7 +110,7 @@ export function ContributionDialog(props: {
         target:
           kind === "tag"
             ? { tagId: Number(id), accountId: null }
-            : { tagId: null, accountId: Number(id) },
+            : { tagId: null, accountId: kind === "account" ? Number(id) : null },
         coversPast: !isAfterStart() || coversPast(),
         note: note(),
       },
@@ -143,7 +152,7 @@ export function ContributionDialog(props: {
           options={options()}
           value={target()}
           onChange={setTarget}
-          hint="选标签时，只算在这个标签上。选账户时，它的每个标签都会算上。标签在数据源页新建。"
+          hint={targetHints[target().split("/")[0]!]}
         />
         <TextField
           label="日期"
@@ -171,7 +180,9 @@ export function ContributionDialog(props: {
                 onChange={(value) => setCoversPast(value === "past")}
                 hint={
                   coversPast()
-                    ? "作为接入以前的投入总数。"
+                    ? target() === "none"
+                      ? "所有账户以前的投入都要录全，总收益才准确。"
+                      : "作为接入以前的投入总数。"
                     : `${formatDate(start())}起的充值和提现会自动识别，只补录没有识别到的，否则会算两次。`
                 }
               />
@@ -184,7 +195,7 @@ export function ContributionDialog(props: {
           <p class="text-muted">正在取当时的汇率…</p>
         </Show>
         <div class="flex justify-between gap-2">
-          <Button variant="primary" type="submit" disabled={pending() || !target()}>
+          <Button variant="primary" type="submit" disabled={pending()}>
             {pending() ? "正在保存…" : "保存"}
           </Button>
           <Show when={props.flow?.entry}>

@@ -1,0 +1,2 @@
+ALTER TABLE "contributions" DROP CONSTRAINT "contributions_has_one_target";--> statement-breakpoint
+ALTER TABLE "contributions" ADD CONSTRAINT "contributions_has_one_target" CHECK ("contributions"."account_id" is null or "contributions"."tag_id" is null);

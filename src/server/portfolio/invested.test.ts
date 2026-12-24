@@ -156,6 +156,33 @@ test("账户有几个标签时，每个标签都算上它，总数只算一次",
   expect((await flowsOf(portfolio, long)).net).toBe("30000");
 });
 
+test("不指定的投入只计入总数，不影响任何标签", async () => {
+  const { portfolio, db, crypto } = await setup();
+  const row = { date: "2026-01-01", currency: "USD" };
+  await db.insert(contributions).values([
+    { ...row, amount: "70000" },
+    { ...row, amount: "-5000", date: "2026-02-01" },
+    { ...row, amount: "20000", tagId: crypto },
+  ]);
+  const { invested } = await overviewOf(portfolio);
+  // 当作所有账户以前的投入，所以接入时已有的都不再是起点。
+  expect(invested).toMatchObject({
+    invested: "85000",
+    existing: "0",
+    gain: "16000",
+    uncovered: [],
+    tags: [
+      { name: "加密货币", invested: "20000", existing: "0" },
+      { name: "美股", invested: "0", existing: "10000" },
+    ],
+  });
+  const { net, flows } = await flowsOf(portfolio);
+  expect(net).toBe("85000");
+  const entered = flows.filter(({ source }) => source === "manual");
+  expect(entered.map(({ place }) => place)).toEqual(["不指定", "加密货币", "不指定"]);
+  expect((await flowsOf(portfolio, crypto)).net).toBe("20000");
+});
+
 test("标签下还没有账户时，投入先不计入", async () => {
   const { portfolio, db } = await setup();
   const empty = await createTag(portfolio, "基金", []);

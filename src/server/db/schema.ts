@@ -333,7 +333,7 @@ export const accountTags = pgTable(
   (t) => [primaryKey({ columns: [t.accountId, t.tagId] }), index("account_tags_tag").on(t.tagId)],
 );
 
-/** 用户录入的投入，算在一个标签或者一个账户上。 */
+/** 用户录入的投入，可以算在一个标签或者一个账户上。都不填时只计入总数。 */
 export const contributions = pgTable(
   "contributions",
   {
@@ -351,7 +351,7 @@ export const contributions = pgTable(
     createdAt: moment().notNull().defaultNow(),
   },
   (t) => [
-    check("contributions_has_one_target", sql`(${t.accountId} is null) <> (${t.tagId} is null)`),
+    check("contributions_has_one_target", sql`${t.accountId} is null or ${t.tagId} is null`),
     index("contributions_account").on(t.accountId),
     index("contributions_tag").on(t.tagId),
   ],

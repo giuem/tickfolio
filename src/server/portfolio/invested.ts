@@ -18,7 +18,7 @@ type ContributionRow = typeof contributions.$inferSelect;
 export interface Contribution extends Omit<ContributionRow, "createdAt"> {
   /** 按当天汇率换算成显示货币。取出为负，没有汇率时为空。 */
   value: Decimal | null;
-  /** 算在哪些账户上。标签下还没有账户时为空，这笔投入暂不计入。 */
+  /** 算在哪些账户上，没有指定时是全部账户。一个都没有时，这笔投入暂不计入。 */
   covers: number[];
 }
 
@@ -32,19 +32,22 @@ export async function listContributions(
     .from(contributions)
     .orderBy(desc(contributions.date), desc(contributions.id));
   const members = await tx.select().from(accountTags);
+  const everyone = await tx.select({ id: accounts.id }).from(accounts);
   const today = toDay(new Date());
   const market = await MarketData.load(tx, [], rows.at(-1)?.date ?? today, today);
-  return rows.map(({ createdAt: _createdAt, ...row }) => ({
+  const coveredBy = ({ accountId, tagId }: ContributionRow) => {
+    if (accountId !== null) return [accountId];
+    if (tagId === null) return everyone.map(({ id }) => id);
+    return members.flatMap((member) => (member.tagId === tagId ? [member.accountId] : []));
+  };
+  return rows.map(({ createdAt, ...row }) => ({
     ...row,
     value: market.convert(new Decimal(row.amount), row.currency, row.date)?.[currency] ?? null,
-    covers:
-      row.accountId === null
-        ? members.flatMap(({ accountId, tagId }) => (tagId === row.tagId ? [accountId] : []))
-        : [row.accountId],
+    covers: coveredBy({ createdAt, ...row }),
   }));
 }
 
-/** 筛选标签时，算在这个标签上的，以及算在标签下某个账户上的。不筛选时是全部。 */
+/** 筛选标签时，算在这个标签上的，以及算在标签下某个账户上的，不包括没有指定的。不筛选时是全部。 */
 export const contributionsIn = (
   items: readonly Contribution[],
   tagId: number | undefined,

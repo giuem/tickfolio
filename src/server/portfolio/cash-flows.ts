@@ -73,11 +73,15 @@ export async function getCashFlows(tx: Transaction, { currency, limit, tag }: Ca
     ]),
   );
   const tagNames = new Map(tags.map(({ id, name }) => [id, name]));
+  const placeOf = (accountId: number | null, target: number | null) => {
+    if (accountId !== null) return names.get(accountId)!;
+    return target === null ? "不指定" : tagNames.get(target)!;
+  };
   const entered = contributionsIn(await listContributions(tx, currency), tagId, scope).map(
     ({ id, date, value, amount, accountId, tagId: target, note, covers, ...row }) => ({
       key: `manual/${id}`,
       target: { contribution: id } as FlowTarget,
-      place: target === null ? names.get(accountId!)! : tagNames.get(target)!,
+      place: placeOf(accountId, target),
       date,
       amount: value,
       outgoing: amount.startsWith("-"),

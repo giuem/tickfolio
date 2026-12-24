@@ -36,6 +36,9 @@ export const removeTag = createServerFn({ method: "POST" })
   .validator(z.object({ id }))
   .handler(async ({ data }): Promise<Outcome> => ({ error: await deleteTag(getDb(), data.id) }));
 
+const earliest = (items: { since: string | undefined }[]) =>
+  items.flatMap(({ since }) => since ?? []).toSorted()[0];
+
 /** 投入可以算在哪些标签和账户上。since 是开始自动识别充值和提现的日期，手动录入的账户没有。 */
 async function loadTargets() {
   const db = getDb();
@@ -50,11 +53,9 @@ async function loadTargets() {
   }));
   const tags = (await listTags(db)).map(({ accountIds, ...tag }) => ({
     ...tag,
-    since: listed
-      .flatMap(({ id, since }) => (since && accountIds.includes(id) ? [since] : []))
-      .toSorted()[0],
+    since: earliest(listed.filter(({ id }) => accountIds.includes(id))),
   }));
-  return { tags, accounts: listed };
+  return { tags, accounts: listed, since: earliest(listed) };
 }
 
 export const loadCashFlows = createServerFn({ method: "GET" })
@@ -109,6 +110,8 @@ export const saveContribution = createServerFn({ method: "POST" })
       target: z.union([
         z.object({ tagId: id, accountId: z.null() }),
         z.object({ tagId: z.null(), accountId: id }),
+        // 不指定，只计入总数。
+        z.object({ tagId: z.null(), accountId: z.null() }),
       ]),
       coversPast: z.boolean(),
       note: z.string().trim().max(100),
