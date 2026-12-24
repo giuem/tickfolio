@@ -19,13 +19,16 @@ import { Segmented } from "~/ui/segmented";
 import { ShareBar } from "~/ui/share-bar";
 import { ShareLegend } from "~/ui/share-legend";
 import { toneClass } from "~/ui/tone";
+import { type Column, Table } from "~/ui/table";
 import { ValueChart } from "~/ui/value-chart";
+import { TagFilter } from "./-tags/tag-filter";
+import { tagSchema } from "./-tags/tag-schema";
 
 const rangeSchema = z.enum(RANGES);
 const DEFAULT_RANGE = "ytd";
 
 const loadOverview = createServerFn({ method: "GET" })
-  .validator(z.object({ range: rangeSchema }))
+  .validator(z.object({ range: rangeSchema, tag: tagSchema }))
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const overview = await getOverview(getDb(), getProvider, { ...settings, ...data });
@@ -33,8 +36,11 @@ const loadOverview = createServerFn({ method: "GET" })
   });
 
 export const Route = createFileRoute("/")({
-  validateSearch: z.object({ range: rangeSchema.optional().catch(undefined) }),
-  loaderDeps: ({ search }) => ({ range: search.range ?? DEFAULT_RANGE }),
+  validateSearch: z.object({
+    range: rangeSchema.optional().catch(undefined),
+    tag: tagSchema.catch(undefined),
+  }),
+  loaderDeps: ({ search }) => ({ range: search.range ?? DEFAULT_RANGE, tag: search.tag }),
   loader: ({ deps }) => loadOverview({ data: deps }),
   component: OverviewPage,
 });
@@ -63,6 +69,7 @@ function OverviewPage() {
   };
   return (
     <DisplayScope settings={data().settings}>
+      <TagFilter filter={data().overview.filter} />
       <Show
         when={ready()}
         fallback={
@@ -71,7 +78,11 @@ function OverviewPage() {
             fallback={
               <EmptyPage
                 title="总览"
-                message="添加数据源后，这里会显示总资产、收益和走势。"
+                message={
+                  data().overview.filter.tag
+                    ? "这个标签下还没有账户，可以在数据源页选择。"
+                    : "添加数据源后，这里会显示总资产、收益和走势。"
+                }
                 action={<AddSourceLink />}
               />
             }
@@ -105,6 +116,7 @@ function Content(props: { overview: Overview; now: string }) {
             <Money value={props.overview.total.value} cents="small" />
           </p>
           <Today total={props.overview.total} />
+          <Invested invested={props.overview.invested} />
         </div>
         <Freshness
           freshness={props.overview.freshness}
@@ -115,7 +127,11 @@ function Content(props: { overview: Overview; now: string }) {
       <Equation
         terms={[
           { label: "期初资产", value: performance().opening },
-          { label: "净入金", value: performance().netFlow },
+          { label: "净投入", value: performance().netFlow },
+          // 接入新账户时，里面已有的资产不是新投入的钱。
+          ...(directionOf(performance().existing, 0) === "flat"
+            ? []
+            : [{ label: "新接入的资产", value: performance().existing }]),
           {
             label: "收益",
             value: performance().gain,
@@ -130,6 +146,9 @@ function Content(props: { overview: Overview; now: string }) {
         <Distribution groups={props.overview.groups} />
         <Movers movers={props.overview.movers} />
       </div>
+      <Show when={!props.overview.filter.tag && props.overview.invested.tags.length > 0}>
+        <TagReturns tags={props.overview.invested.tags} />
+      </Show>
     </>
   );
 }
@@ -146,6 +165,100 @@ function Today(props: { total: Overview["total"] }) {
         )}
       </Show>
     </p>
+  );
+}
+
+type Returns = Pick<Overview["invested"], "invested" | "existing" | "gain" | "rate">;
+
+const listNames = (names: string[]) =>
+  names.length > 3 ? `${names.slice(0, 3).join("、")}等 ${names.length} 个账户` : names.join("、");
+
+/** 当初投了多少，到现在一共赚了多少。 */
+function Invested(props: { invested: Overview["invested"] }) {
+  return (
+    <>
+      <p class="mt-1">
+        投入 <Money value={props.invested.invested} />
+        <Show when={props.invested.existing !== "0"}>
+          ，接入时已有 <Money value={props.invested.existing} />
+        </Show>
+        ，总收益 <Money value={props.invested.gain} signed colored />
+        <Show when={props.invested.rate}>
+          {(rate) => (
+            <>
+              （<Percent value={rate()} signed colored />）
+            </>
+          )}
+        </Show>
+      </p>
+      <Show when={props.invested.uncovered.length > 0}>
+        <p class="text-caption text-muted">
+          {listNames(props.invested.uncovered)}还没有录入以前的投入，总收益从接入时算起。{" "}
+          <Link to="/cash-flows" class="text-accent hover:underline">
+            去录入
+          </Link>
+        </p>
+      </Show>
+    </>
+  );
+}
+
+type TagReturn = Overview["invested"]["tags"][number];
+
+const tagColumns: Column<TagReturn>[] = [
+  {
+    header: "标签",
+    cell: (row) => (
+      <Link to="/" search={{ tag: row().id }} class="text-accent hover:underline">
+        {row().name}
+      </Link>
+    ),
+  },
+  { header: "资产", numeric: true, cell: (row) => <Money value={row().value} /> },
+  { header: "投入", numeric: true, hideNarrow: true, cell: (row) => <Base returns={row()} /> },
+  {
+    header: "总收益",
+    numeric: true,
+    cell: (row) => <Money value={row().gain} signed colored />,
+  },
+  {
+    header: "收益率",
+    numeric: true,
+    cell: (row) => (
+      <Show when={row().rate} fallback={<span class="text-muted">—</span>}>
+        {(rate) => <Percent value={rate()} signed colored />}
+      </Show>
+    ),
+  },
+];
+
+function Base(props: { returns: Returns }) {
+  return (
+    <>
+      <Money value={props.returns.invested} />
+      <Show when={props.returns.existing !== "0"}>
+        <span class="block text-caption text-muted">
+          接入时已有 <Money value={props.returns.existing} />
+        </span>
+      </Show>
+    </>
+  );
+}
+
+function TagReturns(props: { tags: TagReturn[] }) {
+  return (
+    <section class="mt-8">
+      <h2 class="text-title font-semibold">按标签</h2>
+      <p class="text-caption text-muted">一个账户可以有几个标签，所以相加可能超过总数。</p>
+      <div class="mt-2">
+        <Table
+          label="各标签的投入和收益"
+          columns={tagColumns}
+          rows={props.tags}
+          rowKey={(row) => String(row.id)}
+        />
+      </div>
+    </section>
   );
 }
 
@@ -193,7 +306,9 @@ function Trend(props: { performance: Overview["performance"] }) {
           label="时间范围"
           options={ranges}
           value={range()}
-          onChange={(value) => navigate({ to: "/", search: { range: value }, resetScroll: false })}
+          onChange={(value) =>
+            navigate({ to: "/", search: { ...search(), range: value }, resetScroll: false })
+          }
           stretch
         />
       </div>

@@ -8,21 +8,26 @@ import type { PositionProvider } from "../providers/types";
 import type { DisplayCurrency } from "./calculate";
 import { getFreshness } from "./freshness";
 import { getHoldings } from "./holdings";
+import { getInvested } from "./invested";
 import { getPerformance } from "./performance";
 import { baselineOf, type Range } from "./ranges";
 import { readConsistently } from "./read";
+import { inScope, resolveTag, type Scope } from "./scope";
 
 export interface OverviewQuery {
   currency: DisplayCurrency;
   range: Range;
+  /** 只看有这个标签的账户。 */
+  tag?: number;
 }
 
 /** 只有一部分账户补了历史时，从哪天起所有账户都有数据。没有补过历史时为空。 */
-async function completeSince(tx: Transaction) {
+async function completeSince(tx: Transaction, scope: Scope) {
   if ((await tx.$count(backfills)) === 0) return null;
   const starts = await tx
     .select({ first: min(snapshots.takenAt) })
     .from(snapshots)
+    .where(inScope(snapshots.accountId, scope))
     .groupBy(snapshots.accountId);
   const days = starts.flatMap(({ first }) => (first ? [toDay(first)] : []));
   return days.toSorted().at(-1) ?? null;
@@ -31,27 +36,33 @@ async function completeSince(tx: Transaction) {
 export function getOverview(
   db: Database,
   findProvider: (id: string) => PositionProvider,
-  { currency, range }: OverviewQuery,
+  { currency, range, tag }: OverviewQuery,
 ) {
   return readConsistently(db, async (tx) => {
     const now = new Date();
     const freshness = await getFreshness(tx, findProvider, now);
-    const { through, total, groups, movers } = await getHoldings(tx, currency);
-    const performance = await getPerformance(tx, currency, baselineOf(range, through));
+    const { tagId, scope, tags } = await resolveTag(tx, tag);
+    const filter = { tag: tagId, tags };
+    const { through, total, groups, movers } = await getHoldings(tx, currency, scope);
+    const performance = await getPerformance(tx, currency, baselineOf(range, through), scope);
     if (!performance) {
-      return { state: "empty" as const, connected: (await tx.$count(accounts)) > 0 };
+      const connected = (await tx.$count(accounts, inScope(accounts.id, scope))) > 0;
+      return { state: "empty" as const, filter, connected };
     }
-    const complete = await completeSince(tx);
+    const complete = await completeSince(tx, scope);
     const amount = (value: string) => new Decimal(value);
     const toShare = ({ label, value }: (typeof groups.category)[number]) => ({ label, value });
     return {
       state: "ready" as const,
+      filter,
+      invested: await getInvested(tx, currency, { through, tagId, scope }),
       /** 每日数据还没有算到今天时，算到了哪天。 */
       behind: through < toDay(now) ? through : null,
       total,
       performance: {
         opening: amount(performance.opening),
         netFlow: amount(performance.netFlow),
+        existing: amount(performance.existing),
         gain: amount(performance.gain),
         closing: amount(performance.closing),
         rate: performance.rate,

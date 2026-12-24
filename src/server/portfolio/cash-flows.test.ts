@@ -1,8 +1,9 @@
 import { eq } from "drizzle-orm";
 import { expect, test } from "vite-plus/test";
 import { cashFlows, dailyValues, fxRates } from "../db/schema";
-import { getCashFlows, reclassifyCashFlow } from "./cash-flows";
+import { correctCashFlow, getCashFlows } from "./cash-flows";
 import { getOverview } from "./overview";
+import { getPerformance } from "./performance";
 import { present } from "./present";
 import { at, coin, createPortfolio, holding, usd } from "./testing";
 
@@ -44,14 +45,14 @@ test("按当天的价格和汇率换算，新的在前，合计包含没有列�
   await recorded.recompute();
   await inferred.recompute();
   const { flows, ...summary } = await list(portfolio, "CNY");
-  expect(flows.map((flow) => [flow.date, flow.accountName, flow.amount, flow.source])).toEqual([
+  expect(flows.map((flow) => [flow.date, flow.place, flow.amount, flow.source])).toEqual([
     ["2026-12-09", "币安", "-160000", "platform"],
     ["2026-12-09", "长桥", "800", "initial"],
     ["2026-12-08", "币安", "315000", "platform"],
     ["2026-12-07", "币安", "560000", "initial"],
   ]);
-  const expected = { deposits: "875800", withdrawals: "-160000", net: "715800", count: 4 };
-  expect(summary).toEqual(expected);
+  const expected = { deposits: "315000", withdrawals: "-160000", net: "155000", count: 4 };
+  expect(summary).toMatchObject(expected);
   const limited = await list(portfolio, "CNY", 1);
   expect(limited.flows).toHaveLength(1);
   expect(limited.net).toBe(expected.net);
@@ -76,7 +77,7 @@ test("改记为收益后，总览的收益和本金同步变化，改回来后�
     total: "0",
   };
   expect(await summary()).toEqual(original);
-  await reclassifyCashFlow(deps, account.id, "2026-12-08", "income");
+  await correctCashFlow(deps, { accountId: account.id, date: "2026-12-08" }, "income");
   expect(await summary()).toEqual({
     netFlow: "30",
     gain: "50",
@@ -84,7 +85,7 @@ test("改记为收益后，总览的收益和本金同步变化，改回来后�
     total: "50",
   });
   expect(await list(portfolio)).toMatchObject({ flows: [{}, { category: "income" }, {}] });
-  expect((await list(portfolio)).net).toBe("1030");
+  expect((await list(portfolio)).net).toBe("30");
 
   // 只重算当天的结果，和从头重算一致。
   const rows = () =>
@@ -96,29 +97,55 @@ test("改记为收益后，总览的收益和本金同步变化，改回来后�
   await account.recompute();
   expect(await rows()).toEqual(partial);
 
-  await reclassifyCashFlow(deps, account.id, "2026-12-08", "transfer");
+  await correctCashFlow(deps, { accountId: account.id, date: "2026-12-08" }, "transfer");
   expect(await summary()).toEqual(original);
 });
 
-test("平台记录和首次接入的不能改归类", async () => {
+test("平台记录也可以更正，跨零点到账的按归入的那天重算", async () => {
   const portfolio = await createPortfolio("2026-12-10");
+  const { db, deps } = portfolio;
   const account = await portfolio.connect("币安", "recorded");
   await account.hold(at("2026-12-08"), [holding(usd, "1000")]);
-  await account.record(at("2026-12-09", "10:00"), usd, "300");
+  await account.record(at("2026-12-08", "23:50"), usd, "300");
   await account.hold(at("2026-12-09"), [holding(usd, "1300")]);
   await account.recompute();
-  for (const date of ["2026-12-08", "2026-12-09", "2026-12-10"]) {
-    await expect(reclassifyCashFlow(portfolio.deps, account.id, date, "income")).rejects.toThrow(
-      "只有根据持仓变化识别的记录可以改归类",
-    );
-  }
-  const { flows } = await list(portfolio);
-  expect(flows.map((flow) => flow.category)).toEqual(["transfer", "transfer"]);
+  const performance = async () => {
+    const { netFlow, existing, gain } = (await getPerformance(db, "USD"))!;
+    return { netFlow, existing, gain };
+  };
+  expect(await performance()).toEqual({ netFlow: "300", existing: "0", gain: "0" });
+  const [record] = await db.select().from(cashFlows).where(eq(cashFlows.source, "platform"));
+  const target = { id: record!.id };
+  await correctCashFlow(deps, target, "income");
+  expect(await performance()).toEqual({ netFlow: "0", existing: "0", gain: "300" });
+  await correctCashFlow(deps, target, "existing");
+  expect(await performance()).toEqual({ netFlow: "0", existing: "300", gain: "0" });
+  expect((await list(portfolio)).net).toBe("0");
+  await account.recompute();
+  expect(await performance()).toEqual({ netFlow: "0", existing: "300", gain: "0" });
+  await correctCashFlow(deps, target, "transfer");
+  expect(await performance()).toEqual({ netFlow: "300", existing: "0", gain: "0" });
+});
+
+test("接入时的持仓不算投入，可以改成投入，但不能算收益", async () => {
+  const { portfolio, account } = await inferredDeposit();
+  const target = { accountId: account.id, date: "2026-12-06" };
+  const initial = async () => {
+    const { flows, net } = await list(portfolio);
+    return { category: flows.at(-1)!.category, net };
+  };
+  expect(await initial()).toEqual({ category: "existing", net: "80" });
+  await correctCashFlow(portfolio.deps, target, "transfer");
+  await account.recompute();
+  expect(await initial()).toEqual({ category: "transfer", net: "1080" });
+  await expect(correctCashFlow(portfolio.deps, target, "income")).rejects.toThrow("不能算作收益");
+  const missing = { accountId: account.id, date: "2026-12-07" };
+  await expect(correctCashFlow(portfolio.deps, missing, "income")).rejects.toThrow("没有找到");
 });
 
 test("归类过、但重算后不再有变化的记录不显示", async () => {
   const { portfolio, account } = await inferredDeposit();
-  await reclassifyCashFlow(portfolio.deps, account.id, "2026-12-08", "income");
+  await correctCashFlow(portfolio.deps, { accountId: account.id, date: "2026-12-08" }, "income");
   await account.hold(at("2026-12-08", "13:00"), [holding(usd, "1000")]);
   await account.recompute();
   const kept = await portfolio.db.select().from(cashFlows).where(eq(cashFlows.date, "2026-12-08"));
@@ -133,10 +160,10 @@ test("和后台重算同时进行时不会互相卡住", async () => {
   for (const category of ["income", "transfer", "income"] as const) {
     await Promise.all([
       account.recompute(),
-      reclassifyCashFlow(deps, account.id, "2026-12-08", category),
+      correctCashFlow(deps, { accountId: account.id, date: "2026-12-08" }, category),
       account.recompute(),
-      reclassifyCashFlow(deps, account.id, "2026-12-09", category),
+      correctCashFlow(deps, { accountId: account.id, date: "2026-12-09" }, category),
     ]);
   }
-  expect((await list(portfolio)).net).toBe("1000");
+  expect((await list(portfolio)).net).toBe("0");
 });

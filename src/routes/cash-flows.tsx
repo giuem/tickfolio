@@ -1,130 +1,114 @@
-import { createFileRoute, useNavigate, useRouter } from "@tanstack/solid-router";
-import { createServerFn } from "@tanstack/solid-start";
+import { createFileRoute, useNavigate } from "@tanstack/solid-router";
 import { Show, createSignal } from "solid-js";
 import { z } from "zod";
-import { getDb } from "~/server/db/client";
-import { cashFlowCategory } from "~/server/db/schema";
-import { currentDisplay } from "~/server/display";
-import { getCashFlows, reclassifyCashFlow } from "~/server/portfolio/cash-flows";
-import { present } from "~/server/portfolio/present";
-import { readConsistently } from "~/server/portfolio/read";
-import { getProvider } from "~/server/providers/registry";
+import { type CashFlowPage, type Flow, loadCashFlows } from "~/server/portfolio/functions";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { Button } from "~/ui/button";
-import { DisplayScope } from "~/ui/display";
+import { DisplayScope, useDisplay } from "~/ui/display";
 import { EmptyPage } from "~/ui/empty-page";
 import { Equation } from "~/ui/equation";
 import { Money } from "~/ui/money";
-import { Notice } from "~/ui/notice";
 import { type Column, Table } from "~/ui/table";
+import { ContributionDialog } from "./-cash-flows/contribution-dialog";
+import { categoryLabel, CorrectDialog } from "./-cash-flows/correct-dialog";
+import { TagFilter } from "./-tags/tag-filter";
+import { tagSchema } from "./-tags/tag-schema";
 
 const PAGE_SIZE = 50;
 const countSchema = z.number().int().min(PAGE_SIZE).max(10_000);
 
-const loadCashFlows = createServerFn({ method: "GET" })
-  .validator(z.object({ limit: countSchema }))
-  .handler(async ({ data }) => {
-    const settings = currentDisplay();
-    const { currency } = settings;
-    const result = await readConsistently(getDb(), (tx) =>
-      getCashFlows(tx, { currency, limit: data.limit }),
-    );
-    return { settings, result: present(result, settings) };
-  });
-
-const reclassify = createServerFn({ method: "POST" })
-  .validator(
-    z.object({
-      accountId: z.number().int(),
-      date: z.iso.date(),
-      category: z.enum(cashFlowCategory.enumValues),
-    }),
-  )
-  .handler(({ data }) =>
-    reclassifyCashFlow(
-      { db: getDb(), findProvider: getProvider },
-      data.accountId,
-      data.date,
-      data.category,
-    ),
-  );
-
 export const Route = createFileRoute("/cash-flows")({
-  validateSearch: z.object({ show: countSchema.optional().catch(undefined) }),
-  loaderDeps: ({ search }) => ({ limit: search.show ?? PAGE_SIZE }),
+  validateSearch: z.object({
+    show: countSchema.optional().catch(undefined),
+    tag: tagSchema.catch(undefined),
+  }),
+  loaderDeps: ({ search }) => ({ limit: search.show ?? PAGE_SIZE, tag: search.tag }),
   loader: ({ deps }) => loadCashFlows({ data: deps }),
   component: CashFlowsPage,
 });
 
-type Result = Awaited<ReturnType<typeof loadCashFlows>>["result"];
-type Flow = Result["flows"][number];
+type Result = CashFlowPage["result"];
 
 function CashFlowsPage() {
   const data = Route.useLoaderData();
+  /** 正在录入新的一笔，或者正在处理的记录的 key。 */
+  const [opened, setOpened] = createSignal<string>();
+  const selected = () => data().result.flows.find((flow) => flow.key === opened());
+  const close = () => setOpened(undefined);
+  const hasTargets = () => data().targets.accounts.length > 0 || data().targets.tags.length > 0;
   return (
     <DisplayScope settings={data().settings}>
+      <TagFilter filter={data().result.filter} />
       <Show
-        when={data().result.count > 0}
+        when={hasTargets()}
         fallback={
           <EmptyPage
             title="出入金"
-            message="添加数据源后，这里会列出每一笔入金和出金。"
+            message="添加数据源后，可以在这里录入投入了多少钱。"
             action={<AddSourceLink />}
           />
         }
       >
-        <Content result={data().result} />
+        <Content result={data().result} onOpen={setOpened} />
+      </Show>
+      <Show when={opened() === "new" || selected()?.entry}>
+        <ContributionDialog
+          flow={selected()}
+          targets={data().targets}
+          tag={data().result.filter.tag}
+          today={data().today}
+          onClose={close}
+        />
+      </Show>
+      <Show when={selected()?.source !== "manual" && selected()}>
+        {(flow) => <CorrectDialog flow={flow()} onClose={close} />}
       </Show>
     </DisplayScope>
   );
 }
 
-function Content(props: { result: Result }) {
-  const router = useRouter();
+function Content(props: { result: Result; onOpen: (key: string) => void }) {
+  const search = Route.useSearch();
   const navigate = useNavigate();
-  const [failed, setFailed] = createSignal(false);
-
-  const toggle = async (flow: Flow) => {
-    const { accountId, date } = flow;
-    const category = flow.category === "income" ? "transfer" : "income";
-    try {
-      await reclassify({ data: { accountId, date, category } });
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
-    await router.invalidate();
-  };
-  const columns = createColumns(toggle);
+  const columns = createColumns((key) => props.onOpen(key));
   const remaining = () => props.result.count - props.result.flows.length;
 
   return (
     <>
-      <h1 class="text-title font-semibold">出入金</h1>
-      <p class="text-muted">这里的金额不算收益。空投、分红等可以改记为收益。</p>
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-title font-semibold">出入金</h1>
+        <Button variant="primary" onClick={() => props.onOpen("new")}>
+          录入投入
+        </Button>
+      </div>
+      <p class="mt-1 text-muted">
+        只有你投进投资账户的钱算投入。接入以前的投入自己录，之后的充值和提现会自动识别，不对的可以更正。
+      </p>
       <Equation
         terms={[
-          { label: "累计入金", value: props.result.deposits },
-          { label: "累计出金", value: props.result.withdrawals, operator: "−" },
+          { label: "累计投入", value: props.result.deposits },
+          { label: "累计取出", value: props.result.withdrawals, operator: "−" },
         ]}
-        result={{ label: "净入金", value: props.result.net }}
+        result={{ label: "净投入", value: props.result.net }}
       />
-      <Show when={failed()}>
-        <Notice>没有改成功，这条记录可能刚刚变化了。请再试一次。</Notice>
+      <Show
+        when={props.result.count > 0}
+        fallback={<p class="text-muted">还没有记录，可以先录入以前投了多少。</p>}
+      >
+        <Table
+          label="出入金"
+          columns={columns}
+          rows={props.result.flows}
+          rowKey={(flow) => flow.key}
+        />
       </Show>
-      <Table
-        label="出入金"
-        columns={columns}
-        rows={props.result.flows}
-        rowKey={(flow) => flow.key}
-      />
       <Show when={remaining() > 0}>
         <div class="mt-4 flex items-center gap-3">
           <Button
             onClick={() =>
               navigate({
                 to: "/cash-flows",
-                search: { show: props.result.flows.length + PAGE_SIZE },
+                search: { ...search(), show: props.result.flows.length + PAGE_SIZE },
                 replace: true,
                 resetScroll: false,
               })
@@ -140,14 +124,28 @@ function Content(props: { result: Result }) {
 }
 
 const sources: Record<Flow["source"], string> = {
+  manual: "手动录入",
   platform: "平台记录",
   inferred: "根据持仓变化识别",
-  initial: "最初持仓",
+  initial: "接入时的持仓",
 };
 
-const createColumns = (toggle: (flow: Flow) => Promise<void>): Column<Flow>[] => [
+const createColumns = (open: (key: string) => void): Column<Flow>[] => [
   { header: "日期", cell: (flow) => <span class="whitespace-nowrap">{flow().date}</span> },
-  { header: "平台", cell: (flow) => flow().accountName },
+  {
+    header: "算在",
+    cell: (flow) => (
+      <>
+        {flow().place}
+        <Show when={flow().note}>
+          <span class="block text-caption text-muted">{flow().note}</span>
+        </Show>
+        <Show when={flow().source === "manual" && !flow().isCounted}>
+          <span class="block text-caption text-warn">标签下还没有账户，暂不计入</span>
+        </Show>
+      </>
+    ),
+  },
   {
     header: "金额",
     numeric: true,
@@ -158,28 +156,36 @@ const createColumns = (toggle: (flow: Flow) => Promise<void>): Column<Flow>[] =>
     ),
   },
   {
-    header: "来源",
-    hideNarrow: true,
+    header: "类型",
     cell: (flow) => (
-      <span class="text-muted">
-        {flow().category === "income" ? "已改记为收益" : sources[flow().source]}
+      <span class={flow().category === "transfer" ? "" : "text-muted"}>
+        {categoryLabel(flow().category, flow().outgoing)}
       </span>
     ),
   },
   {
-    header: "处理",
+    header: "来源",
+    hideNarrow: true,
+    cell: (flow) => <span class="text-muted">{sources[flow().source]}</span>,
+  },
+  {
+    header: "操作",
     numeric: true,
-    cell: (flow) => (
-      <Show when={flow().source === "inferred"} fallback={<span class="text-muted">已确认</span>}>
-        <Button variant="text" onClick={() => toggle(flow())}>
-          {actionLabel(flow())}
-        </Button>
-      </Show>
-    ),
+    cell: (flow) => <Action flow={flow()} onOpen={() => open(flow().key)} />,
   },
 ];
 
-function actionLabel({ category, outgoing }: Flow) {
-  if (category === "income") return outgoing ? "改回出金" : "改回入金";
-  return outgoing ? "记为亏损" : "记为收益";
+/** 隐藏金额时拿不到录入的原始金额，所以不能修改。 */
+function Action(props: { flow: Flow; onOpen: () => void }) {
+  const display = useDisplay();
+  return (
+    <Show
+      when={props.flow.source !== "manual" || !display.hidden()}
+      fallback={<span class="text-muted">—</span>}
+    >
+      <Button variant="text" onClick={props.onOpen}>
+        {props.flow.source === "manual" ? "修改" : "更正"}
+      </Button>
+    </Show>
+  );
 }

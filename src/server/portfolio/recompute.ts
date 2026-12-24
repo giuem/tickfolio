@@ -12,6 +12,7 @@ import {
   type Amounts,
   type DayState,
   type DerivedFlow,
+  type FlowCategory,
   type Place,
 } from "./calculate";
 import { MarketData, type Holding } from "./market-data";
@@ -31,7 +32,7 @@ export interface DayRange {
   to?: string;
 }
 
-/** 每条 daily_values 有 8 个参数，Postgres 一条语句最多 65535 个。 */
+/** 每条 daily_values 有 9 个参数，Postgres 一条语句最多 65535 个。 */
 const BATCH = 5_000;
 
 /** 重算一个账户在一段日期内的每日数据，其他日期不动。 */
@@ -65,7 +66,8 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
       );
     const days = firstDay ? eachDay(from, to) : [];
     const { opening, states } = await loadStates(tx, accountId, from, to);
-    const hasRecords = deps.findProvider(account.providerId).fetchCashFlows !== undefined;
+    const provider = deps.findProvider(account.providerId);
+    const hasRecords = provider.fetchCashFlows !== undefined;
     const recorded = hasRecords ? await loadRecords(tx, accountId) : [];
     const ids = new Set(recorded.map((flow) => flow.instrumentId));
     for (const state of [opening, ...states.values()]) {
@@ -75,14 +77,31 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
     const overrides = await tx
       .select({ day: cashFlows.date, category: cashFlows.category })
       .from(cashFlows)
-      .where(and(eq(cashFlows.accountId, accountId), eq(cashFlows.source, "inferred")));
+      .where(
+        and(
+          eq(cashFlows.accountId, accountId),
+          ne(cashFlows.source, "platform"),
+          eq(cashFlows.corrected, true),
+        ),
+      );
+    const recordedAs = (category: FlowCategory) =>
+      assignToDays(
+        recorded.filter((flow) => flow.category === category),
+        opening,
+        states,
+        market,
+      );
 
     const { rows, derived } = calculateDays<PlacedHolding>({
       days,
       opening,
       states,
       value: (holding, state, day) => market.value(holding, state.takenAt, day),
-      platformFlows: hasRecords ? assignToDays(recorded, opening, states, market) : undefined,
+      platformFlows: hasRecords
+        ? { transfer: recordedAs("transfer"), existing: recordedAs("existing") }
+        : undefined,
+      // 手动录入的是已经有的资产，投入由用户另外录。
+      inferredAs: provider.auth.type === "none" ? "existing" : "transfer",
       categories: new Map(overrides.map((row) => [row.day, row.category])),
     });
 
@@ -96,6 +115,7 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
         value: amounts.value[currency].toString(),
         netFlow: amounts.netFlow[currency].toString(),
         gain: amounts.gain[currency].toString(),
+        existing: amounts.existing[currency].toString(),
       })),
     );
     for (let start = 0; start < values.length; start += BATCH) {
@@ -162,6 +182,7 @@ function loadRecords(tx: Transaction, accountId: number) {
       instrumentId: cashFlows.instrumentId,
       amount: cashFlows.amount,
       occurredAt: cashFlows.occurredAt,
+      category: cashFlows.category,
     })
     .from(cashFlows)
     .where(
@@ -204,7 +225,7 @@ function assignToDays(
   return flows;
 }
 
-/** 推算出的出入金以美元保存。用户改过归类的保留归类，只更新金额。 */
+/** 推算出的出入金以美元保存。用户更正过的保留归类，只更新金额。 */
 async function saveDerivedFlows(
   tx: Transaction,
   accountId: number,
@@ -218,7 +239,7 @@ async function saveDerivedFlows(
     gte(cashFlows.date, from),
     lte(cashFlows.date, to),
   );
-  await tx.delete(cashFlows).where(and(scope, eq(cashFlows.category, "transfer")));
+  await tx.delete(cashFlows).where(and(scope, eq(cashFlows.corrected, false)));
   await tx.update(cashFlows).set({ amount: "0" }).where(scope);
   if (derived.length === 0) return;
   const [usd] = await tx
@@ -237,10 +258,11 @@ async function saveDerivedFlows(
   await tx
     .insert(cashFlows)
     .values(
-      derived.map(({ day, source, amount }) => ({
+      derived.map(({ day, source, category, amount }) => ({
         accountId,
         date: day,
         source,
+        category,
         amount: amount.USD.toString(),
         instrumentId: usd!.id,
       })),
@@ -248,7 +270,7 @@ async function saveDerivedFlows(
     .onConflictDoUpdate({
       target: [cashFlows.accountId, cashFlows.date],
       targetWhere: sql`${cashFlows.source} <> 'platform'`,
-      set: { amount: sql`excluded.amount` },
+      set: { amount: sql`excluded.amount`, source: sql`excluded.source` },
     });
 }
 

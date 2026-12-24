@@ -1,14 +1,15 @@
 import { and, between, eq, sql, sum } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import type { Database } from "../db/client";
-import { dailyValues } from "../db/schema";
+import { accounts, dailyValues } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "./calculate";
+import { inScope, type Scope } from "./scope";
 
 export interface PerformancePoint {
   date: string;
   value: string;
-  /** 期初资产加上期初以来的净入金。 */
+  /** 期初资产加上期初以来的净投入和新接入的资产。 */
   principal: string;
   gain: string;
 }
@@ -18,11 +19,12 @@ export interface PerformancePoint {
  * 各账户是先后重算的，有的账户还没算到最新一天时，取大家都算到的那天，否则合计会少几个账户。
  * 最后一天金额为零的账户已经清空，之后不再有数据，不算在内。
  */
-export async function getPeriod(db: Database | Transaction) {
+export async function getPeriod(db: Database | Transaction, scope?: Scope) {
+  const included = inScope(dailyValues.accountId, scope) ?? sql`true`;
   const { rows } = await db.execute<{ first: string | null; through: string }>(sql`
     with last_days as (
       select account_id, min(date) as first, max(date) as last
-      from daily_values where currency = 'USD' group by account_id
+      from daily_values where currency = 'USD' and ${included} group by account_id
     )
     select min(first)::text as first, coalesce(
       min(last) filter (where exists (
@@ -30,7 +32,7 @@ export async function getPeriod(db: Database | Transaction) {
         where currency = 'USD' and date = last and value <> 0
           and daily_values.account_id = last_days.account_id
       )),
-      greatest(max(last), (select max(computed_through) from accounts))
+      greatest(max(last), (select max(computed_through) from accounts where ${inScope(accounts.id, scope) ?? sql`true`}))
     )::text as through
     from last_days
   `);
@@ -40,14 +42,15 @@ export async function getPeriod(db: Database | Transaction) {
 
 /**
  * 从 baseline 当天结束到现在的表现。baseline 早于第一笔数据时，从有数据的第一天开始。
- * 期初 + 净入金 + 收益 = 当前。
+ * 期初 + 净投入 + 新接入的资产 + 收益 = 当前。
  */
 export async function getPerformance(
   db: Database | Transaction,
   currency: DisplayCurrency,
   baseline?: string,
+  scope?: Scope,
 ) {
-  const period = await getPeriod(db);
+  const period = await getPeriod(db, scope);
   if (!period) return undefined;
   const from = baseline && baseline > period.first ? baseline : period.first;
   const days = await db
@@ -56,24 +59,35 @@ export async function getPerformance(
       value: sum(dailyValues.value),
       netFlow: sum(dailyValues.netFlow),
       gain: sum(dailyValues.gain),
+      existing: sum(dailyValues.existing),
     })
     .from(dailyValues)
-    .where(and(eq(dailyValues.currency, currency), between(dailyValues.date, from, period.through)))
+    .where(
+      and(
+        eq(dailyValues.currency, currency),
+        between(dailyValues.date, from, period.through),
+        inScope(dailyValues.accountId, scope),
+      ),
+    )
     .groupBy(dailyValues.date)
     .orderBy(dailyValues.date);
   // 期初那天什么都没有持有时没有数据，不能把后来的入金当成期初。
-  if (days[0]?.date !== from) days.unshift({ date: from, value: "0", netFlow: "0", gain: "0" });
+  if (days[0]?.date !== from) {
+    days.unshift({ date: from, value: "0", netFlow: "0", gain: "0", existing: "0" });
+  }
 
   const opening = new Decimal(days[0]?.value ?? 0);
   let value = opening;
   let netFlow = new Decimal(0);
+  let existing = new Decimal(0);
   let gain = new Decimal(0);
   let growth = new Decimal(1);
   const points: PerformancePoint[] = [];
   for (const [index, day] of days.entries()) {
     const dayGain = index === 0 ? new Decimal(0) : new Decimal(day.gain!);
     if (index > 0) {
-      netFlow = netFlow.plus(day.netFlow!);
+      existing = existing.plus(day.existing!);
+      netFlow = netFlow.plus(day.netFlow!).minus(day.existing!);
       gain = gain.plus(dayGain);
       // 收益率按日连乘。净入金按当天结束时发生处理，所以除以前一天的资产。
       if (value.gt(0)) growth = growth.times(dayGain.div(value).plus(1));
@@ -82,7 +96,7 @@ export async function getPerformance(
     points.push({
       date: day.date,
       value: value.toString(),
-      principal: opening.plus(netFlow).toString(),
+      principal: opening.plus(netFlow).plus(existing).toString(),
       gain: dayGain.toString(),
     });
   }
@@ -90,6 +104,8 @@ export async function getPerformance(
     from,
     opening: opening.toString(),
     netFlow: netFlow.toString(),
+    /** 这段时间里新接入的已有资产。 */
+    existing: existing.toString(),
     gain: gain.toString(),
     closing: value.toString(),
     rate: growth.minus(1).toDecimalPlaces(8).toString(),

@@ -8,6 +8,7 @@ import { type DisplayCurrency, placeKey } from "./calculate";
 import { categoryOf } from "./category";
 import { MarketData } from "./market-data";
 import { getPeriod } from "./performance";
+import { inScope, type Scope } from "./scope";
 
 /** 昨天的金额 + dayFlow + dayGain = value。 */
 interface Figures {
@@ -43,6 +44,7 @@ async function loadFigures(
   tx: Transaction,
   currency: DisplayCurrency,
   { first, through }: { first: string; through: string },
+  scope: Scope,
 ) {
   const { accountId, instrumentId, groupKey, date, value, netFlow, gain } = dailyValues;
   const isLast = sql`${date} = ${through}`;
@@ -60,12 +62,12 @@ async function loadFigures(
       gain: sql`coalesce(sum(${gain}) filter (where ${afterFirst}), 0)`.mapWith(decimal),
     })
     .from(dailyValues)
-    .where(and(eq(dailyValues.currency, currency), lte(date, through)))
+    .where(and(eq(dailyValues.currency, currency), lte(date, through), inScope(accountId, scope)))
     .groupBy(accountId, instrumentId, groupKey);
 }
 
 /** 每个账户在某天结束时的持仓。 */
-function loadPositions(tx: Transaction, day: string) {
+function loadPositions(tx: Transaction, day: string, scope: Scope) {
   const newest = tx
     .select({ id: snapshots.id, takenAt: snapshots.takenAt })
     .from(snapshots)
@@ -88,6 +90,7 @@ function loadPositions(tx: Transaction, day: string) {
     .from(accounts)
     .innerJoinLateral(newest, sql`true`)
     .innerJoin(positions, eq(positions.snapshotId, newest.id))
+    .where(inScope(accounts.id, scope))
     .orderBy(positions.id);
 }
 
@@ -144,12 +147,12 @@ function describePrice(
 }
 
 /** 当前持仓。金额和收益都来自每日数据，所以不论怎么分组，合计都和总览一致。 */
-export async function getHoldings(tx: Transaction, currency: DisplayCurrency) {
+export async function getHoldings(tx: Transaction, currency: DisplayCurrency, scope?: Scope) {
   const today = toDay(new Date());
-  const period = await getPeriod(tx);
+  const period = await getPeriod(tx, scope);
   const through = period?.through ?? today;
-  const figures = period ? await loadFigures(tx, currency, period) : [];
-  const held = await loadPositions(tx, through);
+  const figures = period ? await loadFigures(tx, currency, period, scope) : [];
+  const held = await loadPositions(tx, through, scope);
   const names = await tx.select({ id: accounts.id, name: accounts.name }).from(accounts);
   const accountName = new Map(names.map(({ id, name }) => [id, name]));
   const ids = [...new Set([...figures, ...held].flatMap((row) => row.instrumentId ?? []))];

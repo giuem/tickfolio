@@ -231,7 +231,7 @@ function EntryForm(props: {
           </div>
           <Show when={mode() === "amount"}>
             <p class="text-caption text-muted">
-              只有总金额时，分不清涨跌和出入金。金额变化会先算成出入金，可以在出入金页改记为收益。
+              只有总金额时，分不清涨跌和增减。金额变化先当作已有资产，不算投入也不算收益，可以在出入金页更正。
             </p>
           </Show>
         </div>

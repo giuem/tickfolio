@@ -45,6 +45,8 @@ export function AppHeader(props: {
               {(page) => (
                 <Link
                   to={page.to}
+                  // 换页面时继续按同一个标签筛选。
+                  search={({ tag }: { tag?: number }) => (tag ? { tag } : {})}
                   activeOptions={{ exact: page.to === "/" }}
                   class="border-b-2 border-transparent py-1.5 text-muted hover:text-text aria-[current=page]:border-text aria-[current=page]:font-semibold aria-[current=page]:text-text"
                 >

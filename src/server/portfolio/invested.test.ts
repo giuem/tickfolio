@@ -1,0 +1,223 @@
+import { expect, test } from "vite-plus/test";
+import { contributions, fxRates } from "../db/schema";
+import { Decimal } from "../decimal";
+import { manual } from "../providers/manual";
+import { correctCashFlow, getCashFlows } from "./cash-flows";
+import { DISPLAY_CURRENCIES, type DisplayCurrency } from "./calculate";
+import { getOverview } from "./overview";
+import { present } from "./present";
+import { deleteTag, listTags, saveTag } from "./tags";
+import { at, coin, createPortfolio, holding, stock, usd } from "./testing";
+
+const bitcoin = coin("BTC");
+const apple = stock("AAPL", "苹果");
+type Portfolio = Awaited<ReturnType<typeof createPortfolio>>;
+
+async function overviewOf(
+  { db, deps }: Portfolio,
+  { currency = "USD", tag }: { currency?: DisplayCurrency; tag?: number } = {},
+) {
+  const overview = await getOverview(db, deps.findProvider, { currency, range: "all", tag });
+  if (overview.state === "empty") throw new Error("应该有数据");
+  return present(overview, { hidden: false });
+}
+
+const flowsOf = async ({ db }: Portfolio, tag?: number) =>
+  present(await db.transaction((tx) => getCashFlows(tx, { currency: "USD", limit: 50, tag })), {
+    hidden: false,
+  });
+
+async function createTag({ db }: Portfolio, name: string, accountIds: number[]) {
+  expect(await saveTag(db, { name, accountIds })).toBeUndefined();
+  return (await listTags(db)).find((tag) => tag.name === name)!.id;
+}
+
+/** 币安 1 BTC，接入时 8 万，现在 9 万。长桥 100 股苹果，接入时 1 万，现在 1.1 万。 */
+async function setup() {
+  const portfolio = await createPortfolio("2026-12-10");
+  const [binance, longbridge] = [
+    await portfolio.connect("币安", "recorded"),
+    await portfolio.connect("长桥"),
+  ];
+  await binance.hold(at("2026-12-08"), [holding(bitcoin, "1")]);
+  await longbridge.hold(at("2026-12-09"), [holding(apple, "100")]);
+  await portfolio.setPrices(bitcoin, { "2026-12-08": "80000", "2026-12-10": "90000" });
+  await portfolio.setPrices(apple, { "2026-12-09": "100", "2026-12-10": "110" });
+  await binance.recompute();
+  await longbridge.recompute();
+  const crypto = await createTag(portfolio, "加密货币", [binance.id]);
+  const stocks = await createTag(portfolio, "美股", [longbridge.id]);
+  return { portfolio, db: portfolio.db, binance, longbridge, crypto, stocks };
+}
+
+test("后来接入的账户不算净投入，单独列出，收益从接入时算起", async () => {
+  const { portfolio } = await setup();
+  const { performance, invested } = await overviewOf(portfolio);
+  expect(performance).toMatchObject({
+    opening: "80000",
+    netFlow: "0",
+    existing: "10000",
+    gain: "11000",
+    closing: "101000",
+  });
+  expect(invested).toMatchObject({
+    invested: "0",
+    existing: "90000",
+    gain: "11000",
+    uncovered: ["币安", "长桥"],
+  });
+});
+
+test("按标签录入投入后，各标签和总数的收益从投入算起", async () => {
+  const { portfolio, db, binance, crypto, stocks } = await setup();
+  await db.insert(contributions).values([
+    { date: "2026-03-01", amount: "350000", currency: "CNY", tagId: crypto },
+    { date: "2026-06-01", amount: "-10000", currency: "USD", tagId: crypto },
+  ]);
+  // 接入后平台识别到的充值自动加上。
+  await binance.record(at("2026-12-10", "09:00"), bitcoin, "0.1");
+  await binance.hold(at("2026-12-10"), [holding(bitcoin, "1.1")]);
+  await binance.recompute();
+
+  const all = await overviewOf(portfolio);
+  expect(all.invested).toMatchObject({
+    // 5 万 − 1 万 + 自动识别的 0.9 万。
+    invested: "49000",
+    existing: "10000",
+    value: "110000",
+    gain: "51000",
+    rate: "0.864407",
+    uncovered: ["长桥"],
+    tags: [
+      { name: "加密货币", invested: "49000", existing: "0", value: "99000", gain: "50000" },
+      { name: "美股", invested: "0", existing: "10000", value: "11000", gain: "1000" },
+    ],
+  });
+  expect((await overviewOf(portfolio, { currency: "CNY", tag: crypto })).invested).toMatchObject({
+    invested: "343000",
+    gain: "350000",
+  });
+
+  const filtered = await overviewOf(portfolio, { tag: crypto });
+  expect(filtered.filter.tag).toBe(crypto);
+  expect(filtered.total.value).toBe("99000");
+  expect(filtered.performance).toMatchObject({ opening: "80000", closing: "99000" });
+  expect(filtered.invested).toMatchObject({ invested: "49000", gain: "50000", uncovered: [] });
+  expect(filtered.groups.account.map(({ label }) => label)).toEqual(["币安"]);
+
+  const flows = await flowsOf(portfolio, crypto);
+  expect(flows.net).toBe("49000");
+  expect(flows.flows.map(({ source, place, amount }) => [source, place, amount])).toEqual([
+    ["platform", "币安", "9000"],
+    ["initial", "币安", "80000"],
+    ["manual", "加密货币", "-10000"],
+    ["manual", "加密货币", "50000"],
+  ]);
+  expect((await flowsOf(portfolio, stocks)).net).toBe("0");
+  // 标签已经删除时，网址里的旧筛选不起作用。
+  expect((await overviewOf(portfolio, { tag: 999 })).total.value).toBe("110000");
+});
+
+test("只补录接入以后的一笔时，接入时已有的资产仍是起点", async () => {
+  const { portfolio, db, binance } = await setup();
+  const row = { date: "2026-12-10", currency: "USD", accountId: binance.id };
+  await db.insert(contributions).values({ ...row, amount: "500", coversPast: false });
+  expect((await overviewOf(portfolio)).invested).toMatchObject({
+    invested: "500",
+    existing: "90000",
+    gain: "10500",
+  });
+  await db.insert(contributions).values({ ...row, amount: "60000" });
+  expect((await overviewOf(portfolio)).invested).toMatchObject({
+    invested: "60500",
+    existing: "10000",
+    uncovered: ["长桥"],
+  });
+});
+
+test("账户有几个标签时，每个标签都算上它，总数只算一次", async () => {
+  const { portfolio, db, binance, longbridge } = await setup();
+  const long = await createTag(portfolio, "长期", [binance.id, longbridge.id]);
+  await db
+    .insert(contributions)
+    .values({ date: "2026-01-01", amount: "30000", currency: "USD", accountId: binance.id });
+  const { invested } = await overviewOf(portfolio);
+  expect(invested).toMatchObject({ invested: "30000", value: "101000" });
+  expect(invested.tags.map((tag) => [tag.name, tag.invested, tag.value])).toEqual([
+    ["加密货币", "30000", "90000"],
+    ["美股", "0", "11000"],
+    ["长期", "30000", "101000"],
+  ]);
+  expect((await flowsOf(portfolio, long)).net).toBe("30000");
+});
+
+test("标签下还没有账户时，投入先不计入", async () => {
+  const { portfolio, db } = await setup();
+  const empty = await createTag(portfolio, "基金", []);
+  await db
+    .insert(contributions)
+    .values({ date: "2026-01-01", amount: "30000", currency: "USD", tagId: empty });
+  expect((await overviewOf(portfolio)).invested.invested).toBe("0");
+  const { net, flows } = await flowsOf(portfolio);
+  expect(net).toBe("0");
+  expect(flows.find(({ source }) => source === "manual")).toMatchObject({
+    place: "基金",
+    isCounted: false,
+  });
+});
+
+test("手动录入的资产不算投入，改成投入后才算", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const deps = {
+    ...portfolio.deps,
+    findProvider: (id: string) => (id === manual.id ? manual : portfolio.deps.findProvider(id)),
+  };
+  portfolio.deps.findProvider = deps.findProvider;
+  const account = await portfolio.connect("手动", manual.id);
+  await account.hold(at("2026-12-08"), [holding(usd, "1000")]);
+  await account.hold(at("2026-12-09"), [holding(usd, "6000")]);
+  await account.recompute();
+  const { performance, invested } = await overviewOf(portfolio);
+  expect(performance).toMatchObject({ netFlow: "0", existing: "5000", gain: "0" });
+  expect(invested).toMatchObject({ invested: "0", existing: "6000", gain: "0" });
+  await correctCashFlow(deps, { accountId: account.id, date: "2026-12-09" }, "transfer");
+  expect((await overviewOf(portfolio)).invested).toMatchObject({
+    invested: "5000",
+    existing: "1000",
+    gain: "0",
+  });
+});
+
+test("投入按录入那天的汇率换算，每种货币都满足投入 + 已有 + 收益 = 资产", async () => {
+  const { portfolio, db, crypto } = await setup();
+  await db
+    .insert(fxRates)
+    .values({ date: "2025-05-01", currency: "CNY", perUsd: "8", source: "test" });
+  await db
+    .insert(contributions)
+    .values({ date: "2025-05-02", amount: "80000", currency: "CNY", tagId: crypto });
+  for (const currency of DISPLAY_CURRENCIES) {
+    const { invested, total } = await overviewOf(portfolio, { currency });
+    const sum = Decimal.sum(invested.invested, invested.existing, invested.gain);
+    expect(sum.toString()).toBe(total.value);
+    if (currency === "USD") expect(invested.invested).toBe("10000");
+    if (currency === "CNY") expect(invested.invested).toBe("80000");
+  }
+});
+
+test("标签不能重名，还有投入时不能删除", async () => {
+  const { portfolio, db, binance, crypto } = await setup();
+  expect(await saveTag(db, { name: "美股", accountIds: [] })).toContain("同名");
+  expect(await saveTag(db, { id: crypto, name: "美股", accountIds: [] })).toContain("同名");
+  expect(await saveTag(db, { id: crypto, name: "币圈", accountIds: [] })).toBeUndefined();
+  expect((await listTags(db))[0]).toEqual({ id: crypto, name: "币圈", accountIds: [] });
+  await saveTag(db, { id: crypto, name: "币圈", accountIds: [binance.id] });
+  await db
+    .insert(contributions)
+    .values({ date: "2026-01-01", amount: "1", currency: "USD", tagId: crypto });
+  expect(await deleteTag(db, crypto)).toContain("1 笔投入");
+  await db.delete(contributions);
+  expect(await deleteTag(db, crypto)).toBeUndefined();
+  expect((await listTags(db)).map(({ name }) => name)).toEqual(["美股"]);
+  expect((await overviewOf(portfolio)).total.value).toBe("101000");
+});

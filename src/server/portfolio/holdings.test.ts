@@ -135,8 +135,12 @@ test("总览、持仓和各分组的合计完全一致", async () => {
       if (overview.state === "empty") throw new Error("应该有数据");
       expect(overview.total).toEqual(total);
       expect(overview.performance.closing.toString()).toBe(all.closing);
-      const { opening, netFlow, gain } = overview.performance;
-      expect(opening.plus(netFlow).plus(gain).toString()).toBe(all.closing);
+      const { opening, netFlow, existing, gain } = overview.performance;
+      expect(Decimal.sum(opening, netFlow, existing, gain).toString()).toBe(all.closing);
+      const { invested } = overview;
+      expect(Decimal.sum(invested.invested, invested.existing, invested.gain).toString()).toBe(
+        all.closing,
+      );
       for (const field of ["category", "account"] as const) {
         expect(sum(overview.groups[field], (group) => group.value)).toBe(all.closing);
       }
@@ -430,11 +434,11 @@ test("没有数据时返回空列表", async () => {
   expect(await read(portfolio)).toMatchObject({ since: null, assets: [], movers: [] });
   const query = { currency: "USD", range: "all" } as const;
   const load = () => getOverview(portfolio.db, portfolio.deps.findProvider, query);
-  expect(await load()).toEqual({ state: "empty", connected: false });
+  expect(await load()).toMatchObject({ state: "empty", connected: false });
   // 有账户但所有资产都没有价格。
   const account = await portfolio.connect("手动录入");
   await account.hold(at("2026-12-10"), [holding(unknown, "5")]);
   await account.recompute();
-  expect(await load()).toEqual({ state: "empty", connected: true });
+  expect(await load()).toMatchObject({ state: "empty", connected: true });
   expect((await read(portfolio)).assets).toMatchObject([{ note: { kind: "missing" } }]);
 });

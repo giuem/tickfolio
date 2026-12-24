@@ -6,11 +6,12 @@ import { z } from "zod";
 import { addDays, toDay } from "../calendar";
 import { getDb } from "../db/client";
 import { accounts, instrumentKind, syncSchedule } from "../db/schema";
-import { Decimal } from "../decimal";
 import { currentDisplay } from "../display";
+import { isPastDay, parseNumber, PAST_DAY_ERROR } from "../input";
 import { getJobs } from "../jobs/engine";
 import { publicOrigin } from "../origin";
 import { present } from "../portfolio/present";
+import { listTags } from "../portfolio/tags";
 import { searchInstruments } from "../prices/search";
 import { sourcesFor } from "../prices/sources";
 import { toProviderError } from "../providers/errors";
@@ -66,6 +67,7 @@ export const loadSources = createServerFn().handler(async () => {
   return {
     settings: display,
     now: new Date().toISOString(),
+    tags: await listTags(getDb()),
     providers: listProviders().map(describeProvider),
     accounts: present(
       rows.map((account) => ({
@@ -202,9 +204,6 @@ export const removeSource = createServerFn({ method: "POST" })
   .validator(z.object({ accountId }))
   .handler(({ data }) => deleteAccount(getDb(), data.accountId));
 
-const isPastDay = (day: string) =>
-  z.iso.date().safeParse(day).success && day >= EARLIEST && day <= toDay(new Date());
-
 /** 在后台补接入以前的历史。 */
 export const startBackfill = createServerFn({ method: "POST" })
   .validator(z.object({ accountId, since: z.string() }))
@@ -212,7 +211,7 @@ export const startBackfill = createServerFn({ method: "POST" })
     const deps = getSyncDeps();
     const account = await findAccount(deps, accountId);
     if (!deps.findProvider(account.providerId).history) return { error: "这个平台不能补历史。" };
-    if (!isPastDay(since)) return { error: "日期不能晚于今天，也不能早于 2000 年。" };
+    if (!isPastDay(since)) return { error: PAST_DAY_ERROR };
     await requestBackfill(deps.db, accountId, since);
     void getJobs().runBackfills();
     return {};
@@ -295,13 +294,6 @@ const entryRequest = z.object({
 });
 export type EntryRequest = z.infer<typeof entryRequest>;
 
-/** 允许带千分位逗号和空格。 */
-function parseNumber(text: string) {
-  const plain = text.replace(/[,，\s]/g, "");
-  return /^-?\d{1,20}(\.\d{1,18})?$/.test(plain) ? new Decimal(plain) : undefined;
-}
-
-const EARLIEST = "2000-01-01";
 /** 新资产要先取价格。等不到时先返回，价格取到后页面会自动更新。 */
 const PRICE_WAIT = 8_000;
 
@@ -313,9 +305,7 @@ export const saveEntry = createServerFn({ method: "POST" })
     if (!value) return { error: `${data.mode === "quantity" ? "数量" : "金额"}要填数字。` };
     const price = data.price === undefined ? undefined : parseNumber(data.price);
     if (data.price !== undefined && !price?.gte(0)) return { error: "单价要填不小于 0 的数字。" };
-    if (!isPastDay(day)) {
-      return { error: "日期不能晚于今天，也不能早于 2000 年。" };
-    }
+    if (!isPastDay(day)) return { error: PAST_DAY_ERROR };
     const deps = getSyncDeps();
     const account = await findAccount(deps, data.accountId);
     if (account.providerId !== manual.id) return { error: "只有手动录入的账户可以修改持仓。" };

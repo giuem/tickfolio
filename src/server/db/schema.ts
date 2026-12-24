@@ -37,7 +37,8 @@ export const instrumentKind = pgEnum("instrument_kind", [
 ]);
 export const snapshotSource = pgEnum("snapshot_source", ["sync", "manual", "backfill"]);
 export const cashFlowSource = pgEnum("cash_flow_source", ["platform", "inferred", "initial"]);
-export const cashFlowCategory = pgEnum("cash_flow_category", ["transfer", "income"]);
+/** transfer 是投入或取出的钱，income 是收益，existing 是本来就有的资产，不算投入也不算收益。 */
+export const cashFlowCategory = pgEnum("cash_flow_category", ["transfer", "income", "existing"]);
 export const displayCurrency = pgEnum("display_currency", ["USD", "CNY", "HKD"]);
 
 /** 一个已连接的平台。 */
@@ -255,6 +256,8 @@ export const cashFlows = pgTable(
       .references(() => instruments.id),
     source: cashFlowSource().notNull(),
     category: cashFlowCategory().notNull().default("transfer"),
+    /** 归类由用户改过，重算时保留。 */
+    corrected: boolean().notNull().default(false),
     /** 平台流水号。自动识别的没有。 */
     externalId: text(),
   },
@@ -267,10 +270,6 @@ export const cashFlows = pgTable(
     check(
       "cash_flows_platform_has_external_id",
       sql`(${t.source} = 'platform') = (${t.externalId} is not null and ${t.occurredAt} is not null)`,
-    ),
-    check(
-      "cash_flows_only_inferred_is_income",
-      sql`${t.category} = 'transfer' or ${t.source} = 'inferred'`,
     ),
   ],
 );
@@ -297,12 +296,57 @@ export const dailyValues = pgTable(
     value: numeric().notNull(),
     netFlow: numeric().notNull(),
     gain: numeric().notNull(),
+    /** 净流入里属于已有资产的部分，例如接入时的持仓。只记在 instrument 为空的那一行。 */
+    existing: numeric().notNull().default("0"),
   },
   (t) => [
     unique("daily_values_identity")
       .on(t.accountId, t.instrumentId, t.groupKey, t.date, t.currency)
       .nullsNotDistinct(),
     index("daily_values_currency_date").on(t.currency, t.date),
+  ],
+);
+
+/** 用户给账户分的组，例如“加密货币”。一个账户可以有几个标签。 */
+export const tags = pgTable("tags", {
+  id: id(),
+  name: text().notNull().unique(),
+});
+
+export const accountTags = pgTable(
+  "account_tags",
+  {
+    accountId: ref()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    tagId: ref()
+      .notNull()
+      .references(() => tags.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.tagId] }), index("account_tags_tag").on(t.tagId)],
+);
+
+/** 用户录入的投入，算在一个标签或者一个账户上。 */
+export const contributions = pgTable(
+  "contributions",
+  {
+    id: id(),
+    date: day().notNull(),
+    /** 取出为负。 */
+    amount: numeric().notNull(),
+    currency: text().notNull(),
+    accountId: ref().references(() => accounts.id, { onDelete: "cascade" }),
+    /** 标签下还有投入时不能删除标签。 */
+    tagId: ref().references(() => tags.id),
+    /** 是接入以前投的钱。有了它，接入时已有的资产就不再当作收益的起点。 */
+    coversPast: boolean().notNull().default(true),
+    note: text().notNull().default(""),
+    createdAt: moment().notNull().defaultNow(),
+  },
+  (t) => [
+    check("contributions_has_one_target", sql`(${t.accountId} is null) <> (${t.tagId} is null)`),
+    index("contributions_account").on(t.accountId),
+    index("contributions_tag").on(t.tagId),
   ],
 );
 

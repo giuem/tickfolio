@@ -3,6 +3,7 @@ import { addDays, toDay } from "../calendar";
 import type { Database } from "../db/client";
 import {
   cashFlows,
+  contributions,
   fxRates,
   instruments,
   positions,
@@ -29,6 +30,8 @@ const OVERLAP_DAYS = 7;
 /** 往前多取几天，保证最早那天遇到长假也有价格可用。 */
 export const LEAD_DAYS = 14;
 const RETRY_AFTER = 5 * 60_000;
+/** 每条汇率有 4 个参数，Postgres 一条语句最多 65535 个。几年的汇率要分批写入。 */
+const FX_BATCH = 10_000;
 const CONCURRENCY = 4;
 
 function nextCheck({ kind, market }: InstrumentRow, now: Date) {
@@ -193,7 +196,10 @@ export async function refreshFxRates(deps: PriceDeps) {
   const now = new Date();
   const ctx: SourceContext = { fetch: deps.fetch, signal: deps.signal, now };
   const [first] = await db.select({ takenAt: min(snapshots.takenAt) }).from(snapshots);
-  const needed = addDays(toDay(first?.takenAt ?? now), -LEAD_DAYS);
+  // 以前的投入按当时的汇率换算。
+  const [invested] = await db.select({ date: min(contributions.date) }).from(contributions);
+  const [start] = [toDay(first?.takenAt ?? now), invested?.date ?? toDay(now)].toSorted();
+  const needed = addDays(start!, -LEAD_DAYS);
   let complete = true;
   for (const { probe, sources } of fxSourceGroups) {
     const [earliest] = await db
@@ -210,23 +216,27 @@ export async function refreshFxRates(deps: PriceDeps) {
       });
       await db.transaction(async (tx) => {
         await lockAllAccounts(tx);
-        const rows = await tx
-          .insert(fxRates)
-          .values(
-            result.map(({ day, currency, perUsd }) => ({
-              date: day,
-              currency,
-              perUsd: perUsd.toString(),
-              source,
-            })),
-          )
-          .onConflictDoUpdate({
-            target: [fxRates.date, fxRates.currency],
-            set: { perUsd: sql`excluded.per_usd`, source: sql`excluded.source` },
-            setWhere: sql`${fxRates.perUsd} is distinct from excluded.per_usd`,
-          })
-          .returning({ date: fxRates.date });
-        const [changedFrom] = rows.map((row) => row.date).toSorted();
+        const changed: string[] = [];
+        for (let offset = 0; offset < result.length; offset += FX_BATCH) {
+          const rows = await tx
+            .insert(fxRates)
+            .values(
+              result.slice(offset, offset + FX_BATCH).map(({ day, currency, perUsd }) => ({
+                date: day,
+                currency,
+                perUsd: perUsd.toString(),
+                source,
+              })),
+            )
+            .onConflictDoUpdate({
+              target: [fxRates.date, fxRates.currency],
+              set: { perUsd: sql`excluded.per_usd`, source: sql`excluded.source` },
+              setWhere: sql`${fxRates.perUsd} is distinct from excluded.per_usd`,
+            })
+            .returning({ date: fxRates.date });
+          changed.push(...rows.map((row) => row.date));
+        }
+        const [changedFrom] = changed.toSorted();
         if (changedFrom) await markStale(tx, changedFrom);
       });
     } catch (error) {

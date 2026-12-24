@@ -2,6 +2,8 @@ import { addDays } from "../calendar";
 import { Decimal } from "../decimal";
 import { displayCurrency, type cashFlowCategory } from "../db/schema";
 
+export type FlowCategory = (typeof cashFlowCategory.enumValues)[number];
+
 export const DISPLAY_CURRENCIES = displayCurrency.enumValues;
 export type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number];
 /** 同一笔钱用三种显示货币各算一遍。先换算再计算，所以收益包含汇率影响。 */
@@ -41,10 +43,12 @@ export interface CalculationInput<Holding> {
   opening: DayState<Holding> | undefined;
   /** 按某天的价格给持仓估值。没有价格时返回 undefined。 */
   value: (holding: Holding, state: DayState<Holding>, day: string) => Amounts | undefined;
-  /** 平台记录的净入金。为空表示平台不提供记录，改为按持仓变化推算。 */
-  platformFlows: Map<string, Amounts> | undefined;
-  /** 用户对推算结果的归类。 */
-  categories: Map<string, (typeof cashFlowCategory.enumValues)[number]>;
+  /** 平台记录的出入金，算作收益的不在内。为空表示平台不提供记录，改为按持仓变化推算。 */
+  platformFlows: { transfer: Map<string, Amounts>; existing: Map<string, Amounts> } | undefined;
+  /** 推算出的出入金默认归到哪一类。 */
+  inferredAs: FlowCategory;
+  /** 用户对推算结果的更正。 */
+  categories: Map<string, FlowCategory>;
 }
 
 export interface DailyRow {
@@ -55,11 +59,14 @@ export interface DailyRow {
   value: Amounts;
   netFlow: Amounts;
   gain: Amounts;
+  /** 净流入里属于已有资产的部分，只出现在账户层面的那一行。 */
+  existing: Amounts;
 }
 
 export interface DerivedFlow {
   day: string;
   source: "initial" | "inferred";
+  category: FlowCategory;
   amount: Amounts;
 }
 
@@ -111,25 +118,32 @@ export function calculateDays<Holding extends Place>(input: CalculationInput<Hol
       flows.push(netFlow);
       if (![end, netFlow, gain].every(isZero)) {
         const { instrumentId, groupKey } = places.get(key)!;
-        rows.push({ day, instrumentId, groupKey, value: end, netFlow, gain });
+        rows.push({ day, instrumentId, groupKey, value: end, netFlow, gain, existing: ZERO });
       }
     }
 
     const moved = sum(flows);
-    const recorded = input.platformFlows?.get(day) ?? ZERO;
-    let external = recorded;
+    const transferred = input.platformFlows?.transfer.get(day) ?? ZERO;
+    let existing = input.platformFlows?.existing.get(day) ?? ZERO;
+    let external = add(transferred, existing);
+    const corrected = input.categories.get(day);
     if (isFirst) {
-      // 第一次快照的金额算入金。同一天平台记录的入金已经包含在里面，不重复计算。
-      derived.push({ day, source: "initial", amount: subtract(moved, recorded) });
+      // 接入时的持仓是本来就有的。同一天平台记录的入金已经包含在里面，不重复计算。
+      const category = corrected === "transfer" ? "transfer" : "existing";
+      const amount = subtract(moved, external);
+      derived.push({ day, source: "initial", category, amount });
+      if (category === "existing") existing = add(existing, amount);
       external = moved;
     } else if (!input.platformFlows && !isFee(flows, moved)) {
-      derived.push({ day, source: "inferred", amount: moved });
-      if (input.categories.get(day) !== "income") external = moved;
+      const category = corrected ?? input.inferredAs;
+      derived.push({ day, source: "inferred", category, amount: moved });
+      if (category !== "income") external = moved;
+      if (category === "existing") existing = moved;
     }
     const netFlow = subtract(external, moved);
-    if (!isZero(netFlow)) {
+    if (!isZero(netFlow) || !isZero(existing)) {
       const gain = subtract(ZERO, netFlow);
-      rows.push({ day, instrumentId: null, groupKey: null, value: ZERO, netFlow, gain });
+      rows.push({ day, instrumentId: null, groupKey: null, value: ZERO, netFlow, gain, existing });
     }
 
     before = after;

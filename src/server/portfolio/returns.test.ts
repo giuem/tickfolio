@@ -143,7 +143,7 @@ async function readFlows(db: Database, accountId: number) {
   );
 }
 
-test("第一次快照的金额算入金，之后的涨跌算收益", async () => {
+test("第一次快照的金额是已有资产，之后的涨跌算收益", async () => {
   const { createAccount, setPrices } = await setup();
   const account = await createAccount();
   await account.hold(noon("2026-12-08"), [[apple, "10"]]);
@@ -154,7 +154,7 @@ test("第一次快照的金额算入金，之后的涨跌算收益", async () =>
     "2026-12-09": "1100 0 100",
     "2026-12-10": "1050 0 -50",
   });
-  expect(await account.flows()).toEqual(["2026-12-08 1000 initial transfer"]);
+  expect(await account.flows()).toEqual(["2026-12-08 1000 initial existing"]);
 });
 
 test("没有平台记录时，买卖抵消，手续费计入收益", async () => {
@@ -169,7 +169,7 @@ test("没有平台记录时，买卖抵消，手续费计入收益", async () =>
   await setPrices(apple, { "2026-12-08": "100", "2026-12-09": "100" });
   await account.recompute();
   expect((await account.days())["2026-12-09"]).toBe("4998 0 -2");
-  expect(await account.flows()).toEqual(["2026-12-08 5000 initial transfer"]);
+  expect(await account.flows()).toEqual(["2026-12-08 5000 initial existing"]);
 });
 
 test("抵消后剩下的超过成交额 1% 时算出入金", async () => {
@@ -268,7 +268,10 @@ test("推算的入金可以改记为收益，重算后保留归类", async () =>
   await account.hold(noon("2026-12-09"), [[usd, "1050"]]);
   await account.recompute();
   expect((await account.days())["2026-12-09"]).toBe("1050 50 0");
-  await db.update(cashFlows).set({ category: "income" }).where(eq(cashFlows.source, "inferred"));
+  await db
+    .update(cashFlows)
+    .set({ category: "income", corrected: true })
+    .where(eq(cashFlows.source, "inferred"));
   await account.recompute();
   expect((await account.days())["2026-12-09"]).toBe("1050 0 50");
   expect((await account.flows())[1]).toBe("2026-12-09 50 inferred income");
@@ -484,7 +487,7 @@ test("任意时间段都满足：期初 + 净入金 + 收益 = 期末", async ()
     for (let i = 0; i < 25; i += 1) {
       const baseline = days[Math.floor(random() * days.length)]!;
       const result = (await getPerformance(db, currency, baseline))!;
-      const total = new Decimal(result.opening).plus(result.netFlow).plus(result.gain);
+      const total = Decimal.sum(result.opening, result.netFlow, result.existing, result.gain);
       expect(total.toString()).toBe(result.closing);
       expect(result.points.at(-1)).toMatchObject({ date: "2026-12-10", value: result.closing });
     }
@@ -557,5 +560,11 @@ test("清仓后资产归零，账户差额行只在需要时出现", async () =>
     "2026-12-09": "1100 0 100",
     "2026-12-10": "1100 0 0",
   });
-  expect(await db.select().from(dailyValues).where(isNull(dailyValues.instrumentId))).toEqual([]);
+  // 只有接入那天，记下已有的资产是多少。
+  const rest = await db.select().from(dailyValues).where(isNull(dailyValues.instrumentId));
+  expect(rest.map(({ date, currency, existing }) => [date, currency, existing])).toEqual([
+    ["2026-12-08", "USD", "1000"],
+    ["2026-12-08", "CNY", "7000"],
+    ["2026-12-08", "HKD", "7800"],
+  ]);
 });

@@ -108,6 +108,12 @@ export class JobEngine {
     await this.refreshPrices();
   }
 
+  /** 录入以前的投入后调用。已有的汇率不够早时，把那天起的汇率取回来。 */
+  async coverRates(day: string) {
+    const [earliest] = await this.#deps.db.select({ day: min(fxRates.date) }).from(fxRates);
+    if (!earliest?.day || day < earliest.day) await this.settleHistory(day);
+  }
+
   /** 同步成功后调用：取到新资产的价格，算出每日数据，再和平台总额核对。 */
   async settleAccount(accountId: number) {
     await this.refreshNewInstruments();

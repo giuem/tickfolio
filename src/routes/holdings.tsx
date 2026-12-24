@@ -8,6 +8,7 @@ import { currentDisplay, currentHideDust } from "~/server/display";
 import { getHoldings, withoutQuantities } from "~/server/portfolio/holdings";
 import { present } from "~/server/portfolio/present";
 import { readConsistently } from "~/server/portfolio/read";
+import { resolveTag } from "~/server/portfolio/scope";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { Checkbox } from "~/ui/checkbox";
 import { DisplayScope, useDisplay } from "~/ui/display";
@@ -18,13 +19,23 @@ import { Money } from "~/ui/money";
 import { Percent } from "~/ui/percent";
 import { Segmented } from "~/ui/segmented";
 import { type Column, Table } from "~/ui/table";
+import { TagFilter } from "./-tags/tag-filter";
+import { tagSchema } from "./-tags/tag-schema";
 
-const loadHoldings = createServerFn({ method: "GET" }).handler(async () => {
-  const settings = currentDisplay();
-  const holdings = await readConsistently(getDb(), (tx) => getHoldings(tx, settings.currency));
-  const visible = settings.hidden ? withoutQuantities(holdings) : holdings;
-  return { settings, hideDust: currentHideDust(), holdings: present(visible, settings) };
-});
+const loadHoldings = createServerFn({ method: "GET" })
+  .validator(z.object({ tag: tagSchema }))
+  .handler(async ({ data }) => {
+    const settings = currentDisplay();
+    const { filter, holdings } = await readConsistently(getDb(), async (tx) => {
+      const { tagId, scope, tags } = await resolveTag(tx, data.tag);
+      return {
+        filter: { tag: tagId, tags },
+        holdings: await getHoldings(tx, settings.currency, scope),
+      };
+    });
+    const visible = settings.hidden ? withoutQuantities(holdings) : holdings;
+    return { settings, filter, hideDust: currentHideDust(), holdings: present(visible, settings) };
+  });
 
 const groupings = [
   { value: "category", label: "类别" },
@@ -35,8 +46,10 @@ type Grouping = (typeof groupings)[number]["value"];
 export const Route = createFileRoute("/holdings")({
   validateSearch: z.object({
     by: z.enum(["category", "account"]).optional().catch(undefined),
+    tag: tagSchema.catch(undefined),
   }),
-  loader: () => loadHoldings(),
+  loaderDeps: ({ search }) => ({ tag: search.tag }),
+  loader: ({ deps }) => loadHoldings({ data: deps }),
   component: HoldingsPage,
 });
 
@@ -71,12 +84,17 @@ function HoldingsPage() {
   const data = Route.useLoaderData();
   return (
     <DisplayScope settings={data().settings}>
+      <TagFilter filter={data().filter} />
       <Show
         when={data().holdings.since || data().holdings.assets.length > 0}
         fallback={
           <EmptyPage
             title="持仓"
-            message="添加数据源后，这里会列出所有资产。"
+            message={
+              data().filter.tag
+                ? "这个标签下的账户还没有资产。"
+                : "添加数据源后，这里会列出所有资产。"
+            }
             action={<AddSourceLink />}
           />
         }
@@ -126,7 +144,12 @@ function Content(props: { holdings: Holdings; hideDust: boolean }) {
           options={groupings}
           value={by()}
           onChange={(value) =>
-            navigate({ to: "/holdings", search: { by: value }, replace: true, resetScroll: false })
+            navigate({
+              to: "/holdings",
+              search: { ...search(), by: value },
+              replace: true,
+              resetScroll: false,
+            })
           }
         />
       </div>

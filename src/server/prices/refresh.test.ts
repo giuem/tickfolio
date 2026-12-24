@@ -1,9 +1,17 @@
 import { eq, sql } from "drizzle-orm";
 import { expect, test, vi } from "vite-plus/test";
 import { writeSnapshot } from "../accounts/snapshots";
-import { addDays } from "../calendar";
+import { addDays, eachDay } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts, dailyValues, fxRates, instruments, prices, splits } from "../db/schema";
+import {
+  accounts,
+  contributions,
+  dailyValues,
+  fxRates,
+  instruments,
+  prices,
+  splits,
+} from "../db/schema";
 import { createTestDb } from "../db/testing";
 import { Decimal } from "../decimal";
 import { recomputeStale } from "../portfolio/recompute";
@@ -269,4 +277,19 @@ test("汇率的两组来源互不影响，USDT 按市场价换算", async () => 
     "2026-12-22 HKD 7.8343",
     "2026-12-23 USDT 1.001231514763",
   ]);
+});
+
+test("录入几年前的投入后，把当时起的汇率分批取回来", async () => {
+  const { db } = await setup();
+  await db
+    .insert(contributions)
+    .values({ date: "2017-01-20", amount: "1", currency: "CNY", accountId: 1 });
+  const codes = Array.from({ length: 30 }, (_, index) => `C${String(index).padStart(2, "0")}`);
+  const row = Object.fromEntries([...codes, "CNY", "HKD"].map((code) => [code, 7]));
+  const rates = Object.fromEntries(eachDay("2017-01-06", "2026-12-23").map((day) => [day, row]));
+  await refreshFxRates({
+    db,
+    fetch: replay({ "GET api.frankfurter.dev/v1/2017-01-06..": { base: "USD", rates } }).fetch,
+  });
+  expect(await db.$count(fxRates)).toBe(Object.keys(rates).length * 32);
 });

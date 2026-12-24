@@ -19,6 +19,7 @@ import { ConnectPanel } from "./-sources/connect-panel";
 import { intervalLabel } from "./-sources/labels";
 import { ReconnectDialog, SettingsDialog } from "./-sources/source-dialogs";
 import { refreshWhile } from "./-sources/submit";
+import { TagDialog } from "./-tags/tag-dialog";
 
 /** 平台授权完成后带着结果跳回这里。 */
 const oauthErrors = {
@@ -51,6 +52,8 @@ function SourcesPage() {
   const [isAdding, setAdding] = createSignal(false);
   const [opened, setOpened] = createSignal<Opened>();
   const [message, setMessage] = createSignal<string>();
+  const [editingTag, setEditingTag] = createSignal<number | "new">();
+  const nameOf = (id: number) => data().accounts.find((source) => source.id === id)?.name ?? "";
 
   refreshWhile(() => data().accounts.some((source) => source.busy), 2_000);
   refreshWhile(() => data().accounts.some(isBackfilling), 30_000);
@@ -259,6 +262,32 @@ function SourcesPage() {
             rowKey={(row) => String(row.id)}
           />
         </div>
+        <section class="mt-8">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="text-title font-semibold">标签</h2>
+            <Button onClick={() => setEditingTag("new")}>新建标签</Button>
+          </div>
+          <p class="mt-1 text-muted">
+            给账户分组，例如“加密货币”和“美股”。各页面可以按标签筛选，投入也可以按标签录入。
+          </p>
+          <ul class="mt-2 empty:hidden">
+            <For each={data().tags} keyed={(tag) => tag.id}>
+              {(tag) => (
+                <li class="flex items-baseline justify-between gap-4 border-b border-line py-2.25">
+                  <span>
+                    {tag().name}
+                    <span class="ml-2 text-caption text-muted">
+                      {tag().accountIds.map(nameOf).join("、") || "还没有账户"}
+                    </span>
+                  </span>
+                  <Button variant="text" onClick={() => setEditingTag(tag().id)}>
+                    修改
+                  </Button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
       </Show>
 
       <form method="post" action="/logout" class="mt-12">
@@ -273,6 +302,15 @@ function SourcesPage() {
             source={source()}
             provider={providerOf(source())}
             onClose={() => setOpened(undefined)}
+          />
+        )}
+      </Show>
+      <Show when={editingTag()} keyed>
+        {(id) => (
+          <TagDialog
+            tag={data().tags.find((tag) => tag.id === id)}
+            accounts={data().accounts}
+            onClose={() => setEditingTag(undefined)}
           />
         )}
       </Show>
