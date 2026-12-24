@@ -64,8 +64,17 @@ export const bitgetExchange: Exchange<Credentials> = {
 
 /** 经典账户调用统一账户的接口时返回这些错误码。 */
 const CLASSIC = new Set(["25245", "40084"]);
-/** 没有开通这个产品，或者子账户不能使用它。 */
-const NOT_OPENED = new Set(["40048", "40061", "40068", "40807", "45019", "50015", "50021"]);
+/** 没有开通这个产品，或者子账户不能使用它。40054 是查到的数据为空，例如从来没有借贷过。 */
+const NOT_OPENED = new Set([
+  "40048",
+  "40054",
+  "40061",
+  "40068",
+  "40807",
+  "45019",
+  "50015",
+  "50021",
+]);
 
 const hasCode = (error: unknown, codes: Set<string>) =>
   error instanceof ExchangeError && codes.has(error.code);
