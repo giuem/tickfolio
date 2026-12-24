@@ -256,18 +256,42 @@ test("没有授予读取权限时提示重新连接", async () => {
   ).rejects.toBeInstanceOf(CredentialsError);
 });
 
-test("只有入金和出金算出入金，翻页取完，重复的记录能区分", async () => {
-  const row = (name: string, balance: string, business_time = 1796688000) => ({
-    transaction_flow_name: name,
-    // 官方说明 direction 不可靠，所以这里固定写成流出。
-    direction: 1,
-    business_type: 1,
-    balance,
-    currency: "HKD",
-    business_time: String(business_time),
-    symbol: "",
-    description: "",
-  });
+const flowRow = (name: string, balance: string, business_time = 1796688000) => ({
+  transaction_flow_name: name,
+  // 官方说明 direction 不可靠，所以这里固定写成流出。
+  direction: 1,
+  business_type: 1,
+  balance,
+  currency: "HKD",
+  business_time: String(business_time),
+  symbol: "",
+  description: "",
+});
+
+/** 和真实接口一样，不理会 page 和 size，每次都返回这段时间里的记录，最多 1 万条。 */
+function createCashFlowServer(rows: ReturnType<typeof flowRow>[]) {
+  const requests: { url: URL; init: RequestInit }[] = [];
+  const fetchMock = async (input: URL | RequestInfo, init: RequestInit = {}) => {
+    const url = new URL(input as string);
+    requests.push({ url, init });
+    // 原来的代码会一直翻页，不加限制的话测试不会结束。
+    if (requests.length > 20) throw new Error("请求次数过多");
+    const [from, to] = ["start_time", "end_time"].map((name) => Number(url.searchParams.get(name)));
+    const found = rows.filter((row) => {
+      const time = Number(row.business_time);
+      return time >= from! && time <= to!;
+    });
+    return Response.json(ok({ list: found.slice(0, 10_000) }));
+  };
+  const load = (from: string, to: string) =>
+    longbridge.fetchCashFlows!(createContext(credentials, fetchMock as typeof fetch), {
+      from: new Date(from),
+      to: new Date(to),
+    });
+  return { load, requests };
+}
+
+test("只有入金和出金算出入金，重复的记录能区分", async () => {
   const others = [
     "BuyContract-Stocks",
     "Dividend",
@@ -279,24 +303,15 @@ test("只有入金和出金算出入金，翻页取完，重复的记录能区�
     "Deposit Interest",
     "Placement",
   ];
-  const first = Array.from({ length: 50 }, (_, i) => row(others[i % others.length]!, "10"));
-  first[3] = row("Cash Deposit", "1700.00");
-  first[4] = row("Cash Deposit", "1700.00");
-  const base = `GET ${API}/v1/asset/cashflow`;
-  const { fetch, requests } = replay({
-    [`${base}?page=1`]: ok({ list: first }),
-    [`${base}?page=2`]: ok({
-      list: [
-        row("Cash Withdrawal", "-250.50", 1796601600),
-        row("Cancel Withdrawal", "250.50", 1796605200),
-        row("存入资金", "8", 1796601600),
-      ],
-    }),
-  });
-  const flows = await longbridge.fetchCashFlows!(createContext(credentials, fetch), {
-    from: new Date("2026-12-01T00:00:00.500Z"),
-    to: new Date("2026-12-24T04:00:00.500Z"),
-  });
+  const { load, requests } = createCashFlowServer([
+    ...others.map((name) => flowRow(name, "10")),
+    flowRow("Cash Deposit", "1700.00"),
+    flowRow("Cash Deposit", "1700.00"),
+    flowRow("Cash Withdrawal", "-250.50", 1796601600),
+    flowRow("Cancel Withdrawal", "250.50", 1796605200),
+    flowRow("存入资金", "8", 1796601600),
+  ]);
+  const flows = await load("2026-12-01T00:00:00.500Z", "2026-12-24T04:00:00.500Z");
   expect(flows.map((flow) => [flow.externalId, flow.amount.toString()])).toEqual([
     ["1796688000/HKD/1700/0", "1700"],
     ["1796688000/HKD/1700/1", "1700"],
@@ -308,7 +323,7 @@ test("只有入金和出金算出入金，翻页取完，重复的记录能区�
     occurredAt: new Date("2026-12-08T00:00:00Z"),
     instrument: { kind: "cash", symbol: "HKD", name: "港元现金", currency: "HKD" },
   });
-  expect(requests).toHaveLength(2);
+  expect(requests).toHaveLength(1);
   expect(Object.fromEntries(requests[0]!.url.searchParams)).toMatchObject({
     start_time: "1796083201",
     end_time: "1798084800",
@@ -316,11 +331,40 @@ test("只有入金和出金算出入金，翻页取完，重复的记录能区�
   expect(new Headers(requests[0]!.init.headers).get("accept-language")).toBe("en");
 });
 
+test.each([50, 51, 1532])("接口不分页，有 %i 条流水时也只取一次，不会重复", async (count) => {
+  const rows = Array.from({ length: count }, (_, i) =>
+    flowRow("Deposit Cash", "100", 1796688000 - i),
+  );
+  const { load, requests } = createCashFlowServer(rows);
+  expect(await load("2026-12-01T00:00:00Z", "2026-12-24T04:00:00Z")).toHaveLength(count);
+  expect(requests).toHaveLength(1);
+});
+
+test("流水超过一次的上限时，分段取完，不重复也不遗漏", async () => {
+  const rows = Array.from({ length: 12_000 }, (_, i) =>
+    flowRow("Deposit Cash", "100", 1798084800 - i * 160),
+  );
+  const { load, requests } = createCashFlowServer(rows);
+  const flows = await load("2026-12-01T00:00:00Z", "2026-12-24T04:00:00Z");
+  expect(flows.map((flow) => flow.externalId)).toEqual(
+    rows.map((row) => `${row.business_time}/HKD/100/0`),
+  );
+  expect(requests).toHaveLength(3);
+});
+
+test("同一秒的流水超过上限时报错，不返回部分结果", async () => {
+  const rows = Array.from({ length: 10_000 }, () => flowRow("Deposit Cash", "1", 1796688000));
+  const { load } = createCashFlowServer(rows);
+  await expect(load("2026-12-08T00:00:00Z", "2026-12-08T00:00:00Z")).rejects.toThrow(
+    "没有返回完整的资金流水",
+  );
+});
+
 const TOKEN = `POST ${API}/oauth2/token`;
 const token = {
   access_token: "access-token-2",
   refresh_token: "refresh-token-2",
-  expires_in: 2592000,
+  expires_in: 1209600,
   token_type: "Bearer",
 };
 
@@ -350,7 +394,7 @@ test("授权地址只申请读取权限，换取令牌时带上 PKCE verifier", 
   );
   expect(issued).toMatchObject({ clientId: "client-9", refreshToken: "refresh-token-2" });
   const days = (Date.parse(issued.expiresAt) - Date.now()) / 86_400_000;
-  expect(Math.round(days)).toBe(30);
+  expect(Math.round(days)).toBe(14);
 });
 
 test("到期前几天就刷新，没有给新的 refresh token 时沿用原来的", async () => {

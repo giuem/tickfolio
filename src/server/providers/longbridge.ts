@@ -16,9 +16,10 @@ import type {
 const HOST = "https://openapi.longbridge.com";
 /** account.read：账户资产、持仓和资金流水，只读。 */
 const SCOPE = "6";
-/** 令牌有效期是 30 天。提前几天刷新，期间遇到故障还有机会重试。 */
+/** 令牌有效期实测是 14 天。提前几天刷新，期间遇到故障还有机会重试。 */
 const REFRESH_BEFORE = 3 * 24 * 3_600_000;
-const PAGE_SIZE = 50;
+/** 资金流水一次最多返回这么多条。 */
+const MAX_FLOWS = 10_000;
 
 const credentials = z.object({
   clientId: z.string(),
@@ -279,6 +280,32 @@ const cashFlow = z.object({
 });
 
 /**
+ * 从新到旧的全部流水，时间单位是秒，包含两端。
+ * 接口不理会 page 和 size，每一页都返回全部记录，所以不能翻页。达到上限时把时间分成两段再取。
+ */
+async function loadCashFlows(
+  ctx: Context<Credentials>,
+  from: number,
+  to: number,
+): Promise<z.infer<typeof cashFlow>[]> {
+  const params = new URLSearchParams({
+    start_time: String(from),
+    end_time: String(to),
+    page: "1",
+    size: String(MAX_FLOWS),
+  });
+  const path = `/v1/asset/cashflow?${params}`;
+  const { list: rows } = await call(ctx, path, "长桥资金流水", list(cashFlow), { language: "en" });
+  if (rows.length < MAX_FLOWS) return rows;
+  if (from >= to) throw new TemporaryError("长桥没有返回完整的资金流水。");
+  const middle = Math.floor((from + to) / 2);
+  return [
+    ...(await loadCashFlows(ctx, middle + 1, to)),
+    ...(await loadCashFlows(ctx, from, middle)),
+  ];
+}
+
+/**
  * 流水里的 direction 和 business_type 分不出入金和分红，只能看名称。
  * 长桥没有公布完整的名称列表，这里覆盖公开资料里见过的写法，例如 Cash Deposit 和 Cancel Withdrawal。
  */
@@ -286,6 +313,22 @@ function isTransfer({ transaction_flow_name: name }: z.infer<typeof cashFlow>) {
   return (
     /\bdeposit|\bwithdraw|存入资金|现金取款/i.test(name) && !/fee|charge|interest|tax/i.test(name)
   );
+}
+
+/** 长桥不提供流水号，用时间、币种和金额代替。完全相同的几条按顺序编号。 */
+function toCashFlows(rows: z.infer<typeof cashFlow>[]) {
+  const seen = new Map<string, number>();
+  return rows.filter(isTransfer).map((row): ProviderCashFlow => {
+    const key = [row.business_time, row.currency, row.balance].join("/");
+    const index = seen.get(key) ?? 0;
+    seen.set(key, index + 1);
+    return {
+      externalId: `${key}/${index}`,
+      occurredAt: new Date(Number(row.business_time) * 1000),
+      instrument: cashInstrument(row.currency),
+      amount: row.balance,
+    };
+  });
 }
 
 export const longbridge: PositionProvider<Credentials> = {
@@ -373,36 +416,11 @@ export const longbridge: PositionProvider<Credentials> = {
   },
 
   async fetchCashFlows(ctx, { from, to }) {
-    const rows: z.infer<typeof cashFlow>[] = [];
-    for (let page = 1; ; page += 1) {
-      const params = new URLSearchParams({
-        start_time: String(Math.ceil(from.getTime() / 1000)),
-        end_time: String(Math.floor(to.getTime() / 1000)),
-        page: String(page),
-        size: String(PAGE_SIZE),
-      });
-      const { list: items } = await call(
-        ctx,
-        `/v1/asset/cashflow?${params}`,
-        "长桥资金流水",
-        list(cashFlow),
-        { language: "en" },
-      );
-      rows.push(...items);
-      if (items.length < PAGE_SIZE) break;
-    }
-    // 长桥不提供流水号，用时间、币种和金额代替。完全相同的几条按顺序编号。
-    const seen = new Map<string, number>();
-    return rows.filter(isTransfer).map((row): ProviderCashFlow => {
-      const key = [row.business_time, row.currency, row.balance].join("/");
-      const index = seen.get(key) ?? 0;
-      seen.set(key, index + 1);
-      return {
-        externalId: `${key}/${index}`,
-        occurredAt: new Date(Number(row.business_time) * 1000),
-        instrument: cashInstrument(row.currency),
-        amount: row.balance,
-      };
-    });
+    const rows = await loadCashFlows(
+      ctx,
+      Math.ceil(from.getTime() / 1000),
+      Math.floor(to.getTime() / 1000),
+    );
+    return toCashFlows(rows);
   },
 };
