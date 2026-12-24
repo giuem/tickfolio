@@ -16,7 +16,7 @@ import { Notice } from "~/ui/notice";
 import { type Column, Table } from "~/ui/table";
 import { TagLabel } from "~/ui/tag-label";
 import { isBackfilling } from "./-sources/backfill-section";
-import { ConnectPanel } from "./-sources/connect-panel";
+import { ConnectDialog } from "./-sources/connect-dialog";
 import { intervalLabel } from "./-sources/labels";
 import { ReconnectDialog, SettingsDialog } from "./-sources/source-dialogs";
 import { refreshWhile } from "./-sources/submit";
@@ -34,6 +34,8 @@ const oauthErrors = {
 
 export const Route = createFileRoute("/sources/")({
   validateSearch: z.object({
+    /** 打开添加数据源的弹窗。其他页面可以直接链接过来。 */
+    adding: z.boolean().optional().catch(undefined),
     connected: z.number().optional().catch(undefined),
     error: z
       .enum(Object.keys(oauthErrors) as (keyof typeof oauthErrors)[])
@@ -51,7 +53,6 @@ function SourcesPage() {
   const search = Route.useSearch();
   const router = useRouter();
   const navigate = useNavigate();
-  const [isAdding, setAdding] = createSignal(false);
   const [opened, setOpened] = createSignal<Opened>();
   const [message, setMessage] = createSignal<string>();
   const [editingTag, setEditingTag] = createSignal<number | "new">();
@@ -64,7 +65,6 @@ function SourcesPage() {
     const { error } = search();
     return error && oauthErrors[error];
   };
-  const showAdding = () => isAdding() || data().accounts.length === 0;
   const canSyncAll = () =>
     data().accounts.some((source) => !source.isManual && source.status === "active");
   const providerOf = (source: Source) =>
@@ -180,20 +180,17 @@ function SourcesPage() {
           <Show when={canSyncAll()}>
             <Button onClick={syncAll}>全部更新</Button>
           </Show>
-          <Show when={data().accounts.length > 0}>
-            <Button variant="primary" onClick={() => setAdding((value) => !value)}>
-              {isAdding() ? "收起" : "添加数据源"}
-            </Button>
-          </Show>
+          <Button
+            variant="primary"
+            onClick={() => navigate({ to: "/sources", search: { adding: true } })}
+          >
+            添加数据源
+          </Button>
         </div>
       </div>
 
-      <Show when={showAdding()}>
-        <ConnectPanel
-          providers={data().providers}
-          names={data().accounts.map((source) => source.name)}
-          onConnected={() => setAdding(false)}
-        />
+      <Show when={data().accounts.length === 0}>
+        <p class="mt-1 text-muted">还没有数据源。添加后会自动更新持仓和收益。</p>
       </Show>
 
       <div class="mt-4 grid gap-2 empty:hidden">
@@ -306,6 +303,13 @@ function SourcesPage() {
         </Button>
       </form>
 
+      <Show when={search().adding}>
+        <ConnectDialog
+          providers={data().providers}
+          names={data().accounts.map((source) => source.name)}
+          onClose={() => navigate({ to: "/sources", search: {}, replace: true })}
+        />
+      </Show>
       <Show when={selected("settings")}>
         {(source) => (
           <SettingsDialog

@@ -14,7 +14,7 @@ import { formatDate } from "~/ui/format";
 import { Select } from "~/ui/select";
 import { TextField } from "~/ui/text-field";
 import { BackfillSection } from "./backfill-section";
-import { CredentialFields, FormError, scheduleOptions, WaitHint } from "./connect-panel";
+import { CredentialFields, FormError, scheduleOptions, WaitHint } from "./connect-dialog";
 import { createSubmit } from "./submit";
 
 interface Props {

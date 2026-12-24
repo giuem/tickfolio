@@ -7,7 +7,7 @@ import { Button } from "~/ui/button";
 import { ColorPicker } from "~/ui/color-picker";
 import { Dialog } from "~/ui/dialog";
 import { TextField } from "~/ui/text-field";
-import { FormError } from "../-sources/connect-panel";
+import { FormError } from "../-sources/connect-dialog";
 import { createSubmit } from "../-sources/submit";
 
 /** 新建标签，或者修改名称、颜色和描述。包含哪些账户在数据源列表里选。 */

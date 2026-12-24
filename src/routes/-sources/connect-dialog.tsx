@@ -2,6 +2,7 @@ import { useNavigate, useRouter } from "@tanstack/solid-router";
 import { For, Show, createSignal, untrack } from "solid-js";
 import { type ProviderInfo, type Source, connectSource } from "~/server/accounts/functions";
 import { Button } from "~/ui/button";
+import { Dialog } from "~/ui/dialog";
 import { Select } from "~/ui/select";
 import { TextField } from "~/ui/text-field";
 import { intervalLabel } from "./labels";
@@ -63,18 +64,17 @@ export function WaitHint(props: { show: boolean }) {
   );
 }
 
-export function ConnectPanel(props: {
+/** 选择平台，连接新的数据源。 */
+export function ConnectDialog(props: {
   providers: readonly ProviderInfo[];
   /** 已有账户的名称，用来避免默认名称重复。 */
   names: readonly string[];
-  onConnected: () => void;
+  onClose: () => void;
 }) {
   const [picked, setPicked] = createSignal(untrack(() => props.providers[0]!.id));
-  const provider = () => props.providers.find((candidate) => candidate.id === picked())!;
   return (
-    <section class="mt-4 rounded-control border border-line bg-raised p-6">
-      <h2 class="text-title font-semibold">连接新的数据源</h2>
-      <div class="mt-3 mb-6 flex flex-wrap gap-2">
+    <Dialog open onClose={props.onClose} title="添加数据源">
+      <div class="mb-6 flex flex-wrap gap-2">
         <For each={props.providers}>
           {(candidate) => (
             <button
@@ -88,12 +88,17 @@ export function ConnectPanel(props: {
           )}
         </For>
       </div>
-      <Show when={provider()} keyed>
-        {(selected) => (
-          <ConnectForm provider={selected} names={props.names} onConnected={props.onConnected} />
+      {/* 按 id 重建：页面数据重新加载时，已经填写的内容要保留。 */}
+      <Show when={picked()} keyed>
+        {(id) => (
+          <ConnectForm
+            provider={props.providers.find((candidate) => candidate.id === id)!}
+            names={props.names}
+            onConnected={props.onClose}
+          />
         )}
       </Show>
-    </section>
+    </Dialog>
   );
 }
 
@@ -132,7 +137,8 @@ function ConnectForm(props: {
       }
       if (auth === "none") {
         const accountId = String(result.connected);
-        await navigate({ to: "/sources/$accountId", params: { accountId } });
+        // 替换掉打开弹窗的那条历史记录，返回时不会再弹出来。
+        await navigate({ to: "/sources/$accountId", params: { accountId }, replace: true });
         return;
       }
       props.onConnected();
@@ -146,7 +152,7 @@ function ConnectForm(props: {
 
   return (
     <form
-      class="grid max-w-110 gap-4"
+      class="grid gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         void connect();

@@ -5,7 +5,7 @@ import { Button } from "~/ui/button";
 import { Dialog } from "~/ui/dialog";
 import { formatDate } from "~/ui/format";
 import { Select } from "~/ui/select";
-import { FormError } from "../-sources/connect-panel";
+import { FormError } from "../-sources/connect-dialog";
 import { createSubmit } from "../-sources/submit";
 
 type Category = Flow["category"];

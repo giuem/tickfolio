@@ -4,7 +4,7 @@ import { type Source, cancelBackfill, startBackfill } from "~/server/accounts/fu
 import { Button } from "~/ui/button";
 import { formatDate } from "~/ui/format";
 import { TextField } from "~/ui/text-field";
-import { FormError } from "./connect-panel";
+import { FormError } from "./connect-dialog";
 import { createSubmit } from "./submit";
 
 export const isBackfilling = ({ backfill }: Source) =>

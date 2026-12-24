@@ -13,7 +13,7 @@ import { formatDate } from "~/ui/format";
 import { Segmented } from "~/ui/segmented";
 import { Select } from "~/ui/select";
 import { TextField } from "~/ui/text-field";
-import { FormError } from "../-sources/connect-panel";
+import { FormError } from "../-sources/connect-dialog";
 import { createSubmit } from "../-sources/submit";
 
 const directions = [
