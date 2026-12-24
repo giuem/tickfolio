@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { replay, type Replies } from "../providers/testing";
-import { binance, gate, okx } from "./crypto";
+import { binance, bitget, gate, okx } from "./crypto";
 import { danjuan, eastmoneyFund } from "./funds";
 import { eastmoney, yahoo } from "./stocks";
 import { nextFundCheck, nextStockCheck } from "./sessions";
@@ -261,7 +261,7 @@ test("基金净值，两个源结果一致，没有净值的日期跳过", async
   }
 });
 
-test("加密货币取北京时间零点的价格，三个源切分方式不同但结果一致", async () => {
+test("加密货币取北京时间零点的价格，四个源切分方式不同但结果一致", async () => {
   // 北京时间 12 月 22 日零点是 UTC 12 月 21 日 16 点。
   const day21 = Date.UTC(2026, 11, 20, 16);
   const day = 24 * 3_600_000;
@@ -297,15 +297,68 @@ test("加密货币取北京时间零点的价格，三个源切分方式不同�
       eightHours(40, "46677.58"),
       eightHours(48, "46865.7"),
     ],
+    "GET api.bitget.com/api/v2/spot/market/candles": {
+      code: "00000",
+      data: [candle(0, "46000.10"), candle(1, "46677.58"), candle(2, "46865.7")].map((row) =>
+        row.map(String),
+      ),
+    },
   };
   const options = { from: "2026-12-21", now: "2026-12-22T17:00:00Z", replies };
-  for (const source of [binance, okx, gate]) {
+  for (const source of [binance, okx, gate, bitget]) {
     const history = await load(source, coin("BTC"), options).result;
     expect(closesOf(history)).toEqual({ "2026-12-21": "46000.1", "2026-12-22": "46677.58" });
     expect(history.currency).toBe("USDT");
     expect(history.latest).toMatchObject({ day: "2026-12-23", asOf: new Date(options.now) });
     expect(history.latest?.price.toString()).toBe("46865.7");
   }
+});
+
+test("交易所没有这个币时说清楚，不当成格式错误", async () => {
+  // 查询 BGB 和一个不存在的币时的真实响应。
+  const replies = {
+    "GET data-api.binance.vision/api/v3/klines": {
+      status: 400,
+      body: { code: -1121, msg: "Invalid symbol." },
+    },
+    "GET www.okx.com/api/v5/market/history-candles": {
+      code: "51001",
+      data: [],
+      msg: "Instrument ID, Instrument ID code, or Spread ID doesn't exist.",
+    },
+    "GET api.gateio.ws/api/v4/spot/candlesticks": {
+      status: 400,
+      body: { label: "INVALID_CURRENCY_PAIR", message: "Invalid currency pair BGB_USDT" },
+    },
+    "GET api.bitget.com/api/v2/spot/market/candles": {
+      status: 400,
+      body: { code: "40034", msg: "Parameter BGBUSDT does not exist", data: null },
+    },
+  };
+  const options = { from: "2026-12-21", now: "2026-12-22T17:00:00Z", replies };
+  for (const source of [binance, okx, gate, bitget]) {
+    await expect(load(source, coin("BGB"), options).result).rejects.toThrow(
+      `${source.id} 没有 BGB 的行情。`,
+    );
+  }
+});
+
+test("Bitget 分页取，每页不超过接口上限", async () => {
+  const replies = {
+    "GET api.bitget.com/api/v2/spot/market/candles": { code: "00000", data: [] },
+  };
+  const options = { from: "2025-12-25", now: "2026-12-24T04:00:00Z", replies };
+  const { result, requests } = load(bitget, coin("BGB"), options);
+  await result.catch(() => {});
+  const ranges = requests.map(({ url }) =>
+    ["startTime", "endTime"].map((name) =>
+      new Date(Number(url.searchParams.get(name))).toISOString(),
+    ),
+  );
+  expect(ranges).toEqual([
+    ["2025-12-24T16:00:00.000Z", "2026-07-12T15:59:59.999Z"],
+    ["2026-07-12T16:00:00.000Z", "2027-01-28T15:59:59.999Z"],
+  ]);
 });
 
 test("USDT 以自己计价，不需要联网", async () => {

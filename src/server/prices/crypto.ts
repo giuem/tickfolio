@@ -34,6 +34,10 @@ const coinSource = (id: string, loadBars: LoadBars): PriceSource => ({
   },
 });
 
+/** 交易所用错误码表示没有这个交易对，不是故障，也不是格式变了。 */
+const isUnlisted = (body: unknown, field: string, code: string) =>
+  (body as Record<string, unknown> | null)?.[field] === code;
+
 /** 按时间段分页，每页的天数不超过接口上限。 */
 function* pages(from: string, now: Date, size: number) {
   const end = toDay(now);
@@ -60,6 +64,7 @@ export const binance = coinSource("binance", async (ctx, { symbol }, from) => {
       limit: "1000",
     }).toString();
     const { body } = await requestJson(ctx, url);
+    if (isUnlisted(body, "code", "-1121")) return [];
     for (const [opened, , , , price] of parseResponse(binanceKlines, body, "币安行情")) {
       bars.push({ day: toDay(opened), price });
     }
@@ -109,12 +114,38 @@ export const gate = coinSource("gate", async (ctx, { symbol }, from) => {
       to: String(Math.floor(Math.min(end.getTime() - 1000, ctx.now.getTime()) / 1000)),
     }).toString();
     const { body } = await requestJson(ctx, url);
+    if (isUnlisted(body, "label", "INVALID_CURRENCY_PAIR")) return [];
     for (const [opened, , price] of parseResponse(gateCandles, body, "Gate 行情")) {
       const day = toDay(new Date(opened * 1000));
       closes.set(day, { day, price });
     }
   }
   return [...closes.values()];
+});
+
+/**
+ * 1day 按北京时间切分，1Dutc 才是按 UTC。
+ * 一次最多返回 300 条，超过时不报错，只留下最近的，所以每页不能超过 300 天。
+ */
+export const bitget = coinSource("bitget", async (ctx, { symbol }, from) => {
+  const bars = [];
+  for (const { start, end } of pages(from, ctx.now, 200)) {
+    const url = new URL("https://api.bitget.com/api/v2/spot/market/candles");
+    url.search = new URLSearchParams({
+      symbol: `${symbol}USDT`,
+      granularity: "1day",
+      startTime: String(start.getTime()),
+      endTime: String(end.getTime() - 1),
+      limit: "200",
+    }).toString();
+    const { body } = await requestJson(ctx, url);
+    if (isUnlisted(body, "code", "40034")) return [];
+    // 和 OKX 的格式一样。
+    for (const [opened, , , , price] of parseResponse(okxCandles, body, "Bitget 行情").data) {
+      bars.push({ day: toDay(opened), price });
+    }
+  }
+  return bars;
 });
 
 const krakenCandles = z.object({

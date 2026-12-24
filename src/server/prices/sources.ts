@@ -1,10 +1,19 @@
-import { binance, gate, okx } from "./crypto";
+import { binance, bitget, gate, okx } from "./crypto";
 import { danjuan, eastmoneyFund } from "./funds";
 import { eastmoney, yahoo } from "./stocks";
 import type { Instrument, PriceSource } from "./types";
 
 /** 同类资产按先后顺序尝试，前面的失败了才用后面的。 */
-const sources: PriceSource[] = [yahoo, eastmoney, danjuan, eastmoneyFund, binance, okx, gate];
+const sources: PriceSource[] = [
+  yahoo,
+  eastmoney,
+  danjuan,
+  eastmoneyFund,
+  binance,
+  okx,
+  gate,
+  bitget,
+];
 
 export const sourcesFor = (instrument: Instrument) =>
   sources.filter((source) => source.supports(instrument));
