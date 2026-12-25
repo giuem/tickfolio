@@ -5,6 +5,7 @@ import { retryBackfill } from "../accounts/backfill";
 import { connectAccount, type SyncDeps } from "../accounts/sync";
 import { accounts, backfills, instruments, jobRuns } from "../db/schema";
 import { createTestDatabase, createTestDb } from "../db/testing";
+import { benchmarkRefs } from "../prices/benchmarks";
 import { TemporaryError } from "../providers/errors";
 import { createMemoryProvider, replay, type Replies } from "../providers/testing";
 import { JobEngine } from "./engine";
@@ -29,6 +30,11 @@ async function setup() {
   };
   const id = await connectAccount(deps, provider, { name: "主账户" }, { apiKey: "good-key" });
   await db.update(accounts).set({ blockedUntil: null });
+  // 指数也当作已经取过。
+  const nextPriceAt = new Date(Date.now() + 2 * 3_600_000);
+  await db
+    .insert(instruments)
+    .values(benchmarkRefs.map((ref) => ({ ...ref, nextPriceAt, pricesSince: "2000-01-01" })));
   const start = async () => {
     const engine = new JobEngine(url, deps);
     await engine.start();
@@ -98,7 +104,8 @@ test("只重试没有取到价格的资产", async () => {
   ]);
   const engine = await start();
   expect((await readStatus(engine)).prices).toMatchObject({
-    count: 3,
+    // 包括 3 个指数。
+    count: 6,
     nextAt: later.toISOString(),
     failing: [{ message: "连不上。", names: ["AAPL", "TSLA"], since: later.toISOString() }],
   });

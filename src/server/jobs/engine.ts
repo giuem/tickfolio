@@ -5,7 +5,13 @@ import { syncAccount, type SyncDeps } from "../accounts/sync";
 import { accounts, fxRates } from "../db/schema";
 import { reconcile } from "../portfolio/reconcile";
 import { listStale, recomputeStale } from "../portfolio/recompute";
-import { expirePrices, listDuePrices, refreshDuePrices, refreshFxRates } from "../prices/refresh";
+import {
+  ensureBenchmarks,
+  expirePrices,
+  listDuePrices,
+  refreshDuePrices,
+  refreshFxRates,
+} from "../prices/refresh";
 import { closeInterruptedRuns, pruneRuns, trackRun } from "./runs";
 
 const SYNC = "sync-account";
@@ -106,6 +112,7 @@ export class JobEngine {
       );
       this.#nextFxAt = Date.now() + (problems.length === 0 ? FX_INTERVAL : FX_RETRY);
     }
+    await ensureBenchmarks(db);
     const due = await listDuePrices(db);
     if (due.length > 0) {
       await trackRun(db, { kind: "prices", signal }, () => refreshDuePrices(deps, due));

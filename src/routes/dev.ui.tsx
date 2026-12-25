@@ -9,6 +9,7 @@ import { type Currency, sharesOf } from "~/ui/format";
 import { Money } from "~/ui/money";
 import { Notice } from "~/ui/notice";
 import { Percent } from "~/ui/percent";
+import { RateChart } from "~/ui/rate-chart";
 import { Segmented } from "~/ui/segmented";
 import { Select } from "~/ui/select";
 import { ShareBar } from "~/ui/share-bar";
@@ -24,7 +25,7 @@ export const Route = createFileRoute("/dev/ui")({
   component: Showcase,
 });
 
-const rates: Record<Currency, number> = { USD: 1, CNY: 7.02, HKD: 7.78 };
+const perUsd: Record<Currency, number> = { USD: 1, CNY: 7.02, HKD: 7.78 };
 
 interface Holding {
   id: string;
@@ -156,7 +157,7 @@ function Showcase() {
   const [open, setOpen] = createSignal(false);
   const [updated, setUpdated] = createSignal(0);
 
-  const amount = (value: number) => new Decimal(value * rates[currency()]).toFixed(8);
+  const amount = (value: number) => new Decimal(value * perUsd[currency()]).toFixed(8);
 
   const points = createMemo((): ValuePoint[] => {
     if (chartCase() === "empty") return [];
@@ -181,6 +182,25 @@ function Showcase() {
       }));
     }
     return selected;
+  });
+
+  /** 由同一份走势算出收益率，指数是按比例变化的假数据。 */
+  const rates = createMemo(() => {
+    let growth = 1;
+    const mine = points().map((point, index, all) => {
+      if (index > 0) growth *= 1 + Number(point.gain) / Number(all[index - 1]!.value);
+      return { date: point.date, rate: (growth - 1).toFixed(8) };
+    });
+    const scaled = (factor: number, wave: number) =>
+      mine.map(({ rate }, index) =>
+        (Number(rate) * factor + Math.sin(index / 9) * wave * Math.min(index / 60, 1)).toFixed(8),
+      );
+    const others = [
+      { symbol: "HSI", name: "恒生指数", rates: scaled(-0.4, 0.04) },
+      { symbol: "SPX", name: "标普 500", rates: scaled(0.7, 0.015) },
+      { symbol: "IXIC", name: "纳斯达克", rates: scaled(1.2, 0.03) },
+    ];
+    return { mine, others };
   });
 
   const shareItems = () =>
@@ -299,6 +319,15 @@ function Showcase() {
         <ValueChart
           points={points()}
           label="资产与本金走势"
+          incompleteBefore={chartCase() === "incomplete" ? "2026-11-30" : undefined}
+        />
+      </Section>
+
+      <Section title="收益率对比">
+        <RateChart
+          points={rates().mine}
+          others={rates().others}
+          label="收益率对比"
           incompleteBefore={chartCase() === "incomplete" ? "2026-11-30" : undefined}
         />
       </Section>

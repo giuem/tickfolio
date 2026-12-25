@@ -18,6 +18,7 @@ const kinds: Record<InstrumentRef["kind"], string> = {
   cash: "现金",
   option: "期权",
   other: "自定义资产",
+  index: "指数",
 };
 
 /** 名称下面的说明，例如“A 股 · 600519”。 */

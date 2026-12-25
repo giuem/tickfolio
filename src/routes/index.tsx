@@ -15,6 +15,7 @@ import { Equation } from "~/ui/equation";
 import { directionOf, formatDate, formatMoment } from "~/ui/format";
 import { Money } from "~/ui/money";
 import { Percent } from "~/ui/percent";
+import { RateChart } from "~/ui/rate-chart";
 import { Segmented } from "~/ui/segmented";
 import { ShareBar } from "~/ui/share-bar";
 import { ShareLegend } from "~/ui/share-legend";
@@ -143,6 +144,7 @@ function Content(props: { overview: Overview; now: string }) {
         result={{ label: "当前资产", value: performance().closing }}
       />
       <Trend performance={performance()} />
+      <RateComparison performance={performance()} />
       <div class="mt-8 grid gap-8 sm:grid-cols-2">
         <Distribution groups={props.overview.groups} />
         <Movers movers={props.overview.movers} />
@@ -313,12 +315,17 @@ function Freshness(props: {
   );
 }
 
-function Trend(props: { performance: Overview["performance"] }) {
-  const navigate = useNavigate();
-  // 点击后立刻切换选中项，不等新数据。
+/** 选中的时间范围。点击后立刻切换，不等新数据。 */
+function useRange() {
   const search = useRouterState({ select: (state) => state.location.search });
   const range = () => rangeSchema.catch(DEFAULT_RANGE).parse(search().range);
   const label = () => ranges.find((option) => option.value === range())!.label;
+  return { search, range, label };
+}
+
+function Trend(props: { performance: Overview["performance"] }) {
+  const navigate = useNavigate();
+  const { search, range, label } = useRange();
   return (
     <section>
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -337,6 +344,32 @@ function Trend(props: { performance: Overview["performance"] }) {
         <ValueChart
           points={props.performance.points}
           label={`${label()}资产与本金走势`}
+          incompleteBefore={props.performance.incompleteBefore ?? undefined}
+        />
+      </div>
+    </section>
+  );
+}
+
+/** 收益率和指数对比，时间范围和上面的走势图一致。 */
+function RateComparison(props: { performance: Overview["performance"] }) {
+  const { label } = useRange();
+  return (
+    <section class="mt-8">
+      <h2 class="text-title font-semibold">
+        收益率对比<span class="ml-2 text-control font-normal text-muted">{label()}</span>
+      </h2>
+      <p class="text-caption text-muted">
+        时间加权收益率（TWR），不受出入金影响。指数按点位计算，不含股息和汇率变化。
+        <Show when={props.performance.benchmarks.length === 0}>
+          指数行情还没有取到，稍后再来看。
+        </Show>
+      </p>
+      <div class="mt-3">
+        <RateChart
+          points={props.performance.points}
+          others={props.performance.benchmarks}
+          label={`${label()}收益率对比`}
           incompleteBefore={props.performance.incompleteBefore ?? undefined}
         />
       </div>

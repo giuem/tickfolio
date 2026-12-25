@@ -19,7 +19,7 @@ import { recomputeStale } from "../portfolio/recompute";
 import { manual } from "../providers/manual";
 import { replay, type Replies } from "../providers/testing";
 import type { ProviderPosition } from "../providers/types";
-import { refreshDuePrices, refreshFxRates } from "./refresh";
+import { ensureBenchmarks, listDuePrices, refreshDuePrices, refreshFxRates } from "./refresh";
 
 const NOW = new Date("2026-12-24T00:30:00Z");
 const TODAY = "2026-12-24";
@@ -412,4 +412,47 @@ test("录入几年前的投入后，把当时起的汇率分批取回来", async
     fetch: replay({ "GET api.frankfurter.dev/v1/2017-01-06..": { base: "USD", rates } }).fetch,
   });
   expect(await db.$count(fxRates)).toBe(Object.keys(rates).length * 32);
+});
+
+test("指数从最早的快照开始取，有了更早的快照时重新取", async () => {
+  const { db, hold } = await setup();
+  const index = () => db.select().from(instruments).where(eq(instruments.kind, "index"));
+  const requestedFrom = async () => {
+    await ensureBenchmarks(db);
+    const due = (await listDuePrices(db)).filter(({ symbol }) => symbol === "HSI");
+    const { fetch, requests } = replay({
+      "GET query1.finance.yahoo.com/v8/finance/chart/%5EHSI": yahooReply([22230.68, 22593.49]),
+    });
+    const { problems } = await refreshDuePrices({ db, fetch }, due);
+    expect(problems).toEqual([]);
+    const [request] = requests;
+    if (!request) return undefined;
+    const seconds = Number(request.url.searchParams.get("period1"));
+    return new Date(seconds * 1000 + 8 * 3_600_000).toISOString().slice(0, 10);
+  };
+  expect(await requestedFrom()).toBe("2026-12-08");
+  expect((await index()).map(({ symbol }) => symbol).toSorted()).toEqual(["HSI", "IXIC", "SPX"]);
+  // 已经取过，还没到下一次的时间。
+  expect(await requestedFrom()).toBeUndefined();
+  await hold(new Date("2026-06-15T04:00:00Z"), []);
+  expect(await requestedFrom()).toBe("2026-06-01");
+  expect(await requestedFrom()).toBeUndefined();
+  expect(await index()).toHaveLength(3);
+});
+
+test("还没有账户时不添加指数，指数一直取不到时接着重试", async () => {
+  const empty = await createTestDb();
+  await ensureBenchmarks(empty);
+  expect(await empty.$count(instruments)).toBe(0);
+
+  const { db } = await setup();
+  await ensureBenchmarks(db);
+  const due = (await listDuePrices(db)).filter(({ symbol }) => symbol === "SPX");
+  const { fetch } = replay({
+    "GET query1.finance.yahoo.com/v8/finance/chart/%5EGSPC": NOT_FOUND[YAHOO],
+    [EASTMONEY]: { data: null },
+  });
+  expect((await refreshDuePrices({ db, fetch }, due)).problems).toHaveLength(1);
+  const [index] = await db.select().from(instruments).where(eq(instruments.symbol, "SPX"));
+  expect(index!.nextPriceAt).toEqual(new Date(NOW.getTime() + 5 * 60_000));
 });

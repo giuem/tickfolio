@@ -13,6 +13,8 @@ export interface PerformancePoint {
   /** 期初资产加上期初以来的净投入和新接入的资产。 */
   principal: string;
   gain: string;
+  /** 从期初到这天的时间加权收益率。 */
+  rate: string;
 }
 
 /**
@@ -93,6 +95,7 @@ export async function getPerformance(
   let existing = new Decimal(0);
   let gain = new Decimal(0);
   let growth = new Decimal(1);
+  const rateSoFar = () => growth.minus(1).toDecimalPlaces(8).toString();
   const points: PerformancePoint[] = [];
   for (const [index, day] of days.entries()) {
     const dayGain = index === 0 ? new Decimal(0) : new Decimal(day.gain!);
@@ -109,6 +112,7 @@ export async function getPerformance(
       value: value.toString(),
       principal: opening.plus(netFlow).plus(existing).toString(),
       gain: dayGain.toString(),
+      rate: rateSoFar(),
     });
   }
   return {
@@ -119,7 +123,7 @@ export async function getPerformance(
     existing: existing.toString(),
     gain: gain.toString(),
     closing: value.toString(),
-    rate: growth.minus(1).toDecimalPlaces(8).toString(),
+    rate: rateSoFar(),
     points,
   };
 }

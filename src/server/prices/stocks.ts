@@ -3,10 +3,13 @@ import { addDays, startOfDay } from "../calendar";
 import { Decimal, decimalString } from "../decimal";
 import { NoQuotesError } from "../providers/errors";
 import { parseResponse, requestJson } from "../providers/http";
+import { findBenchmark } from "./benchmarks";
 import { fromSessionBars, isMarket, sessionDate, type Market } from "./sessions";
 import type { Instrument, PriceSource } from "./types";
 
-const isStock = ({ kind, market }: Instrument) => kind === "stock" && isMarket(market);
+const isSupported = (instrument: Instrument) =>
+  (instrument.kind === "stock" && isMarket(instrument.market)) ||
+  findBenchmark(instrument) !== undefined;
 /** 部分接口会拒绝没有浏览器标识的请求。 */
 const headers = { "user-agent": "Mozilla/5.0" };
 
@@ -51,7 +54,10 @@ const yahooNotFound = z.object({
   chart: z.object({ result: z.null(), error: z.object({ code: z.literal("Not Found") }) }),
 });
 
-function yahooSymbol({ market, symbol }: Instrument) {
+function yahooSymbol(instrument: Instrument) {
+  const benchmark = findBenchmark(instrument);
+  if (benchmark) return encodeURIComponent(benchmark.yahoo);
+  const { market, symbol } = instrument;
   switch (market as Market) {
     case "US":
       return symbol.replace(".", "-");
@@ -67,7 +73,7 @@ const beijing = (symbol: string) => /^(4|8|92)/.test(symbol);
 
 export const yahoo: PriceSource = {
   id: "yahoo",
-  supports: isStock,
+  supports: isSupported,
   async load(ctx, instrument, from) {
     const market = instrument.market as Market;
     const url = new URL(
@@ -127,7 +133,10 @@ const eastmoneyKline = z.object({
 const currencies: Record<Market, string> = { US: "USD", HK: "HKD", CN: "CNY" };
 
 /** 美股要区分交易所，代码里看不出来，所以依次尝试纳斯达克、纽交所和美交所。 */
-function eastmoneyIds({ market, symbol }: Instrument) {
+function eastmoneyIds(instrument: Instrument) {
+  const benchmark = findBenchmark(instrument);
+  if (benchmark) return [benchmark.eastmoney];
+  const { market, symbol } = instrument;
   switch (market as Market) {
     case "US":
       return ["105", "106", "107"].map((prefix) => `${prefix}.${symbol.replace(".", "_")}`);
@@ -140,7 +149,7 @@ function eastmoneyIds({ market, symbol }: Instrument) {
 
 export const eastmoney: PriceSource = {
   id: "eastmoney",
-  supports: isStock,
+  supports: isSupported,
   async load(ctx, instrument, from) {
     const market = instrument.market as Market;
     for (const secid of eastmoneyIds(instrument)) {

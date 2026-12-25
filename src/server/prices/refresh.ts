@@ -1,5 +1,5 @@
-import { and, eq, inArray, isNotNull, isNull, min, ne, or, sql } from "drizzle-orm";
-import type { Transaction } from "../accounts/snapshots";
+import { and, eq, gt, inArray, isNotNull, isNull, min, ne, or, sql } from "drizzle-orm";
+import { ensureInstruments, type Transaction } from "../accounts/snapshots";
 import { addDays, toDay } from "../calendar";
 import type { Database } from "../db/client";
 import {
@@ -15,6 +15,7 @@ import {
 import { describeError, type RunResult } from "../jobs/runs";
 import { lockAllAccounts, markPriceChange, markStale } from "../portfolio/stale";
 import { NoQuotesError, TemporaryError } from "../providers/errors";
+import { benchmarkRefs } from "./benchmarks";
 import { fxSourceGroups } from "./fx";
 import { PLATFORM } from "./platform";
 import { isMarket, nextCryptoCheck, nextFundCheck, nextStockCheck } from "./sessions";
@@ -38,7 +39,8 @@ const FX_BATCH = 10_000;
 const CONCURRENCY = 4;
 
 function nextCheck({ kind, market }: InstrumentRow, now: Date) {
-  if (kind === "stock" && isMarket(market)) return nextStockCheck(market, now);
+  if ((kind === "stock" || kind === "index") && isMarket(market))
+    return nextStockCheck(market, now);
   return kind === "fund" ? nextFundCheck(now) : nextCryptoCheck(now);
 }
 
@@ -51,8 +53,35 @@ const heldInstruments = sql`(
   )
 )`;
 
+/** 指数从最早的快照开始取。还没有快照时不需要。 */
+async function benchmarksNeededFrom(db: Database) {
+  const [earliest] = await db.select({ first: min(snapshots.takenAt) }).from(snapshots);
+  return earliest?.first ? addDays(toDay(earliest.first), -LEAD_DAYS) : undefined;
+}
+
+/** 添加用来比较的指数。有了更早的快照时，让它们马上重新取一次。 */
+export async function ensureBenchmarks(db: Database) {
+  const needed = await benchmarksNeededFrom(db);
+  if (!needed) return;
+  const isIndex = eq(instruments.kind, "index");
+  if ((await db.$count(instruments, isIndex)) < benchmarkRefs.length) {
+    await db.transaction((tx) => ensureInstruments(tx, benchmarkRefs));
+  }
+  await db
+    .update(instruments)
+    .set({ nextPriceAt: null, pricesSince: null })
+    .where(and(isIndex, gt(instruments.pricesSince, needed)));
+}
+
 /** 这个资产最早需要从哪天开始的价格。充值后马上卖掉的资产只出现在出入金里。 */
-async function firstDayNeeded(db: Database, instrumentId: number, now: Date) {
+async function firstDayNeeded(
+  db: Database,
+  { id: instrumentId, kind }: Pick<InstrumentRow, "id" | "kind">,
+  now: Date,
+) {
+  if (kind === "index") {
+    return (await benchmarksNeededFrom(db)) ?? addDays(toDay(now), -LEAD_DAYS);
+  }
   const [held] = await db
     .select({ first: min(snapshots.takenAt) })
     .from(positions)
@@ -211,7 +240,7 @@ async function giveUp(db: Database, instrumentId: number, from: string) {
 async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   const now = new Date();
   const { db } = deps;
-  const needed = await firstDayNeeded(db, instrument.id, now);
+  const needed = await firstDayNeeded(db, instrument, now);
   const covered = instrument.pricesSince !== null && instrument.pricesSince <= needed;
   const from = covered ? addDays(toDay(now), -OVERLAP_DAYS) : needed;
   const ctx: SourceContext = { fetch: deps.fetch, signal: deps.signal, now };
@@ -237,7 +266,10 @@ async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   } catch (error) {
     // 应用正在停止，不是行情源的问题。
     deps.signal?.throwIfAborted();
-    if (hasNoQuotes(error) && (await giveUp(db, instrument.id, from))) return undefined;
+    const isHolding = instrument.kind !== "index";
+    if (isHolding && hasNoQuotes(error) && (await giveUp(db, instrument.id, from))) {
+      return undefined;
+    }
     const message = describeError(error);
     console.error(`${instrument.symbol} 的价格更新失败，沿用旧价格`, error);
     await db
@@ -252,8 +284,12 @@ async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   }
 }
 
-/** 需要更新价格的资产。已经清仓的不再更新，但至少要取到一次历史价格，或者确认没有行情。 */
-const isWanted = or(sql`${instruments.id} in ${heldInstruments}`, isNull(instruments.pricesSince));
+/** 需要更新价格的资产和指数。已经清仓的不再更新，但至少要取到一次历史价格，或者确认没有行情。 */
+const isWanted = or(
+  sql`${instruments.id} in ${heldInstruments}`,
+  isNull(instruments.pricesSince),
+  eq(instruments.kind, "index"),
+);
 
 /** 有行情源、需要更新价格的全部资产，不论到没到时间。 */
 export async function listPriced(db: Database | Transaction) {

@@ -523,6 +523,7 @@ test("收益率按日连乘，不受出入金影响", async () => {
     from: "2026-12-08",
   });
   expect(result!.points.map((point) => point.principal)).toEqual(["1000", "3200", "3200"]);
+  expect(result!.points.map((point) => point.rate)).toEqual(["0", "0.1", "-0.01"]);
 });
 
 test("没有数据时返回空", async () => {

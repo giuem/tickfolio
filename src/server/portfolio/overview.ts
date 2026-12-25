@@ -5,6 +5,7 @@ import type { Database } from "../db/client";
 import { accounts, backfills, dailyValues } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { PositionProvider } from "../providers/types";
+import { getBenchmarks } from "./benchmarks";
 import type { DisplayCurrency } from "./calculate";
 import { getFreshness } from "./freshness";
 import { getHoldings } from "./holdings";
@@ -84,7 +85,13 @@ export function getOverview(
           value: amount(point.value),
           principal: amount(point.principal),
           gain: amount(point.gain),
+          rate: point.rate,
         })),
+        /** 同一段时间里各个指数的涨跌幅，和 points 逐日对应。 */
+        benchmarks: await getBenchmarks(
+          tx,
+          performance.points.map(({ date }) => date),
+        ),
       },
       groups: { category: groups.category.map(toShare), account: groups.account.map(toShare) },
       movers,

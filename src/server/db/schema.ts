@@ -26,7 +26,10 @@ const day = () => date({ mode: "string" });
 
 export const accountStatus = pgEnum("account_status", ["active", "reauth_required", "disabled"]);
 export const syncSchedule = pgEnum("sync_schedule", ["default", "hourly", "daily", "manual"]);
-/** other 是没有行情源的其他资产，例如手动录入时自定义的，以及债券。 */
+/**
+ * other 是没有行情源的其他资产，例如手动录入时自定义的，以及债券。
+ * index 是用来比较收益率的指数，不会出现在持仓里。
+ */
 export const instrumentKind = pgEnum("instrument_kind", [
   "stock",
   "fund",
@@ -34,6 +37,7 @@ export const instrumentKind = pgEnum("instrument_kind", [
   "cash",
   "option",
   "other",
+  "index",
 ]);
 export const snapshotSource = pgEnum("snapshot_source", ["sync", "manual", "backfill"]);
 export const cashFlowSource = pgEnum("cash_flow_source", ["platform", "inferred", "initial"]);

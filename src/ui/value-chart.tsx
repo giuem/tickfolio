@@ -1,32 +1,16 @@
-import {
-  type ChartHost,
-  crosshair,
-  defineChart,
-  dot,
-  lineY,
-  rect,
-  ruleX,
-  ruleY,
-  text,
-} from "@tanstack/charts";
+import { crosshair, defineChart, dot, lineY, rect, ruleX, ruleY, text } from "@tanstack/charts";
 import { differenceY } from "@tanstack/charts/difference";
-import { mountChart } from "@tanstack/charts/dom";
 import { decorative } from "@tanstack/charts/mark/decorative";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { scaleOrdinal } from "@tanstack/charts/scales/ordinal";
 import { Decimal } from "decimal.js";
-import { Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { Show, createMemo } from "solid-js";
 import { useDisplay } from "./display";
 import { type Direction, directionOf, formatAxis, formatDate, formatMoney } from "./format";
 import { Money } from "./money";
+import { TimeChart } from "./time-chart";
 import { toneClass } from "./tone";
-import {
-  type ValuePoint,
-  type ValueRow,
-  dateTicks,
-  incompleteDay,
-  layoutValueChart,
-} from "./value-chart-data";
+import { type ValuePoint, dateTicks, incompleteDay, layoutValueChart } from "./value-chart-data";
 
 export type { ValuePoint } from "./value-chart-data";
 
@@ -203,28 +187,12 @@ export function ValueChart(props: ValueChartProps) {
 
 function Plot(props: ValueChartProps) {
   const display = useDisplay();
-  const points = createMemo(() => props.points);
-  let container!: HTMLDivElement;
-  let host: ChartHost<ValueRow, number, number> | undefined;
-
-  // 没有选中时显示最后一天。选中的点属于旧数据时作废，切换时间范围后重新从最后一天开始。
-  const [selection, setSelection] = createSignal<{
-    points: readonly ValuePoint[];
-    index: number;
-  } | null>(null);
-  const selected = () => {
-    const current = selection();
-    return current?.points === points() ? current.index : null;
+  const readingAt = (index: number) => {
+    const point = props.points[index]!;
+    return { ...point, gain: new Decimal(point.value).minus(point.principal).toFixed() };
   };
-  const select = (index: number) => setSelection({ points: points(), index });
-  const active = () => selected() ?? points().length - 1;
-  const reading = () => {
-    const point = points()[active()]!;
-    const gain = new Decimal(point.value).minus(point.principal).toFixed();
-    return { ...point, gain };
-  };
-  const spoken = () => {
-    const { date, value, principal, gain } = reading();
+  const spoken = (index: number) => {
+    const { date, value, principal, gain } = readingAt(index);
     const options = { currency: display.currency(), hidden: display.hidden() };
     const incomplete = props.incompleteBefore && date < props.incompleteBefore;
     return [
@@ -235,82 +203,31 @@ function Plot(props: ValueChartProps) {
       ...(incomplete ? ["数据不完整"] : []),
     ].join("，");
   };
-
-  const options = createMemo(() => ({
-    definition: defineValueChart(points(), props.incompleteBefore, display.hidden()),
-    ariaLabel: props.label,
-  }));
-  createEffect(options, (next) => {
-    if (host) host.update(next);
-    else host = mountChart(container, next);
-  });
-  createEffect(
-    () => ({ index: selected(), options: options() }),
-    ({ index }) => {
-      if (!host) return;
-      const point = index === null ? null : host.getScene().points[index];
-      host.interaction.setControlledFocus(point ?? null);
-    },
+  const definition = createMemo(() =>
+    defineValueChart(props.points, props.incompleteBefore, display.hidden()),
   );
-  onSettled(() => () => host?.destroy());
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    const last = points().length - 1;
-    const target = {
-      ArrowLeft: active() - 1,
-      ArrowDown: active() - 1,
-      ArrowRight: active() + 1,
-      ArrowUp: active() + 1,
-      Home: 0,
-      End: last,
-    }[event.key];
-    if (target === undefined) return;
-    event.preventDefault();
-    select(Math.max(0, Math.min(last, target)));
-  };
 
   return (
-    <div>
-      <div class="flex min-h-5.5 flex-wrap gap-x-4 gap-y-2 text-control">
-        <span class="text-muted">{formatDate(reading().date)}</span>
-        <span>
-          <span class="mr-1.5 inline-block w-3.5 border-t-2 border-text align-middle" />
-          资产 <Money value={reading().value} />
-        </span>
-        <span>
-          <span class="mr-1.5 inline-block w-3.5 border-t-2 border-dashed border-line-strong align-middle" />
-          本金 <Money value={reading().principal} />
-        </span>
-        <span class={toneClass[directionOf(reading().gain, 0)]}>
-          收益 <Money value={reading().gain} signed />
-        </span>
-      </div>
-      <div
-        role="slider"
-        tabindex="0"
-        aria-label={props.label}
-        aria-valuemin={0}
-        aria-valuemax={points().length - 1}
-        aria-valuenow={active()}
-        aria-valuetext={spoken()}
-        class="mt-2 h-65 touch-pan-y rounded-sm text-chart sm:h-75"
-        onKeyDown={onKeyDown}
-        onBlur={() => setSelection(null)}
-        onPointerMove={(event) => {
-          const target = host?.interaction.resolvePointer(event.clientX, event.clientY);
-          if (target) select(target.point.datumIndex);
-        }}
-        onPointerLeave={() => setSelection(null)}
-      >
-        {/* 指针和焦点都由外层处理，SVG 只负责显示。 */}
-        <div
-          ref={(element) => {
-            container = element;
-          }}
-          aria-hidden="true"
-          class="pointer-events-none size-full"
-        />
-      </div>
-    </div>
+    <TimeChart points={props.points} label={props.label} definition={definition()} spoken={spoken}>
+      {(active) => {
+        const reading = () => readingAt(active());
+        return (
+          <>
+            <span class="text-muted">{formatDate(reading().date)}</span>
+            <span>
+              <span class="mr-1.5 inline-block w-3.5 border-t-2 border-text align-middle" />
+              资产 <Money value={reading().value} />
+            </span>
+            <span>
+              <span class="mr-1.5 inline-block w-3.5 border-t-2 border-dashed border-line-strong align-middle" />
+              本金 <Money value={reading().principal} />
+            </span>
+            <span class={toneClass[directionOf(reading().gain, 0)]}>
+              收益 <Money value={reading().gain} signed />
+            </span>
+          </>
+        );
+      }}
+    </TimeChart>
   );
 }

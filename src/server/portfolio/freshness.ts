@@ -1,7 +1,7 @@
 import { and, asc, eq, max, ne } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { syncInterval } from "../accounts/schedule";
-import { accounts, prices } from "../db/schema";
+import { accounts, instruments, prices } from "../db/schema";
 import { ratesFailingSince } from "../jobs/runs";
 import { listPriced } from "../prices/refresh";
 import type { PositionProvider } from "../providers/types";
@@ -35,7 +35,9 @@ export async function getFreshness(
   const [priced] = await tx
     .select({ at: max(prices.asOf) })
     .from(prices)
-    .where(eq(prices.isLatest, true));
+    .innerJoin(instruments, eq(instruments.id, prices.instrumentId))
+    // 指数的更新时间不代表持仓的。
+    .where(and(eq(prices.isLatest, true), ne(instruments.kind, "index")));
   const latest = Math.max(synced?.at?.getTime() ?? 0, priced?.at?.getTime() ?? 0);
   const rows = await tx
     .select()
@@ -45,7 +47,7 @@ export async function getFreshness(
     .orderBy(asc(accounts.id));
   const isStuck = (since: Date | null) =>
     since !== null && now.getTime() - since.getTime() > PATIENCE;
-  const instruments = await listPriced(tx);
+  const wanted = await listPriced(tx);
   return {
     updatedAt: latest > 0 ? new Date(latest).toISOString() : null,
     stale: rows.flatMap((account) => {
@@ -53,7 +55,7 @@ export async function getFreshness(
       return problem ? [{ name: account.name, problem }] : [];
     }),
     /** 很久没有取到价格的资产有几个。 */
-    stuckPrices: instruments.filter((row) => isStuck(row.priceFailedSince)).length,
+    stuckPrices: wanted.filter((row) => isStuck(row.priceFailedSince)).length,
     stuckRates: isStuck(await ratesFailingSince(tx)),
   };
 }

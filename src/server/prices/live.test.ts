@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { addDays, toDay } from "../calendar";
+import { BENCHMARKS } from "./benchmarks";
 import { fxSourceGroups } from "./fx";
 import { sourcesFor } from "./sources";
 import type { Instrument } from "./types";
@@ -21,6 +22,7 @@ const samples: Instrument[] = [
   { ...base, kind: "fund", market: "CN", symbol: "161125" },
   { ...base, kind: "crypto", market: "", symbol: "BTC" },
   { ...base, kind: "crypto", market: "", symbol: "USDC" },
+  ...BENCHMARKS.map(({ market, symbol }) => ({ ...base, kind: "index" as const, market, symbol })),
 ];
 const now = new Date();
 const from = addDays(toDay(now), -60);

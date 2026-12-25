@@ -23,7 +23,7 @@ export function formatMoney(
 }
 
 /** value 是比例，"0.0142" 显示为 1.42%。 */
-export function formatPercent(value: string, options: { digits: 1 | 2; signed?: boolean }) {
+export function formatPercent(value: string, options: { digits: 0 | 1 | 2; signed?: boolean }) {
   return `${format(new Decimal(value).times(100), options.digits, options.signed ?? false, "")}%`;
 }
 
