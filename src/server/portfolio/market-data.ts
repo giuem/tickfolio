@@ -1,8 +1,9 @@
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lte } from "drizzle-orm";
+import { unionAll } from "drizzle-orm/pg-core";
 import type { Transaction } from "../accounts/snapshots";
 import { fxRates, instruments, prices, splits } from "../db/schema";
 import { Decimal } from "../decimal";
-import { mapAmounts, type Amounts } from "./calculate";
+import { mapAmounts, type Amounts, type DisplayCurrency } from "./calculate";
 import { adjustForSplits, type Split } from "./splits";
 
 interface Quote {
@@ -44,6 +45,31 @@ function group<K, T>(entries: Iterable<{ key: K; day: string; value: T }>) {
   return groups;
 }
 
+/** 显示货币和这些货币的汇率，从 from 当天有效的那条开始。美元不用换算。 */
+function loadRates(tx: Transaction, currencies: Iterable<string | null>, from: string) {
+  const codes = new Set(["CNY", "HKD", ...currencies].filter((code) => code !== null));
+  codes.delete("USD");
+  const columns = { date: fxRates.date, currency: fxRates.currency, perUsd: fxRates.perUsd };
+  const [first, ...rest] = [...codes].map((code) =>
+    tx
+      .select(columns)
+      .from(fxRates)
+      .where(and(eq(fxRates.currency, code), lte(fxRates.date, from)))
+      .orderBy(desc(fxRates.date))
+      .limit(1),
+  );
+  const after = tx
+    .select(columns)
+    .from(fxRates)
+    .where(and(inArray(fxRates.currency, [...codes]), gt(fxRates.date, from)));
+  return unionAll(after, first!, ...rest).orderBy(asc(fxRates.date));
+}
+
+interface Money {
+  amount: Decimal;
+  currency: string;
+}
+
 export interface Holding {
   instrumentId: number;
   quantity: Decimal | null;
@@ -65,46 +91,68 @@ export class MarketData {
     private readonly splits: Map<number, Split[]>,
   ) {}
 
-  /** 汇率有几十种货币，每天都有。只看价格、不换算时用 withRates: false 省掉。 */
+  /**
+   * currencies 是现金和价格以外要换算的货币，例如只知道金额的持仓用的货币。
+   * 汇率有几十种货币，每天都有，所以只取用得到的。只看价格、不换算时填 null。
+   */
   static async load(
     tx: Transaction,
     ids: number[],
     from: string,
     today: string,
-    { withRates = true } = {},
+    currencies: Iterable<string | null> | null,
   ) {
     const held = ids.length > 0 ? ids : [-1];
-    // from 当天可能没有价格，所以从它之前最近的一条开始取。
-    const priceStart = sql`coalesce((
-      select max(earlier.date) from prices earlier
-      where earlier.instrument_id = ${prices.instrumentId}
-        and not earlier.is_latest and earlier.date <= ${from}
-    ), '-infinity')`;
-    const rateStart = sql`coalesce((
-      select max(earlier.date) from fx_rates earlier
-      where earlier.currency = ${fxRates.currency} and earlier.date <= ${from}
-    ), '-infinity')`;
     const cashRows = await tx
       .select({ id: instruments.id, symbol: instruments.symbol })
       .from(instruments)
       .where(and(inArray(instruments.id, held), eq(instruments.kind, "cash")));
-    const priceRows = await tx
-      .select()
+    const columns = {
+      instrumentId: prices.instrumentId,
+      date: prices.date,
+      price: prices.price,
+      currency: prices.currency,
+      isLatest: prices.isLatest,
+      asOf: prices.asOf,
+    };
+    const isHeld = inArray(prices.instrumentId, held);
+    const isClose = eq(prices.isLatest, false);
+    // from 当天可能没有价格，所以还要它之前最近的一条。每个资产单独找，不用扫描全部历史。
+    const before = tx
+      .select(columns)
       .from(prices)
-      .where(
-        and(
-          inArray(prices.instrumentId, held),
-          sql`(${prices.isLatest} or ${prices.date} >= ${priceStart})`,
-        ),
-      )
-      .orderBy(asc(prices.date));
-    const rateRows = withRates
-      ? await tx
-          .select()
-          .from(fxRates)
-          .where(sql`${fxRates.date} >= ${rateStart}`)
-          .orderBy(asc(fxRates.date))
-      : [];
+      .where(and(eq(prices.instrumentId, instruments.id), isClose, lte(prices.date, from)))
+      .orderBy(desc(prices.date))
+      .limit(1)
+      .as("before");
+    const priceRows = await unionAll(
+      tx
+        .select({
+          instrumentId: before.instrumentId,
+          date: before.date,
+          price: before.price,
+          currency: before.currency,
+          isLatest: before.isLatest,
+          asOf: before.asOf,
+        })
+        .from(instruments)
+        .crossJoinLateral(before)
+        .where(inArray(instruments.id, held)),
+      tx
+        .select(columns)
+        .from(prices)
+        .where(and(isHeld, isClose, gt(prices.date, from))),
+      tx
+        .select(columns)
+        .from(prices)
+        .where(and(isHeld, eq(prices.isLatest, true))),
+    ).orderBy(asc(prices.date));
+    const needed = currencies && [
+      ...cashRows.map(({ symbol }) => symbol),
+      ...priceRows.map(({ currency }) => currency),
+      ...currencies,
+    ];
+    const rateRows = needed ? await loadRates(tx, needed, from) : [];
     const splitRows = await tx
       .select()
       .from(splits)
@@ -151,31 +199,46 @@ export class MarketData {
     return day >= this.today && latest && latest.asOf > close.asOf ? latest : close;
   }
 
-  /** 换算成三种显示货币。缺少汇率时返回 undefined。 */
-  convert(amount: Decimal, currency: string, day: string): Amounts | undefined {
+  /** 返回换算成某种显示货币的函数。缺少任何一种显示货币的汇率时返回 undefined。 */
+  private converter({ amount, currency }: Money, day: string) {
     const perUsd = (code: string) =>
       code === "USD" ? new Decimal(1) : this.rates.get(code)?.at(day);
     const source = perUsd(currency);
     const [cny, hkd] = [perUsd("CNY"), perUsd("HKD")];
     if (!source || !cny || !hkd) return undefined;
     const targets = { USD: new Decimal(1), CNY: cny, HKD: hkd };
-    return mapAmounts((code) =>
-      (code === currency ? amount : amount.times(targets[code]).div(source)).toDecimalPlaces(SCALE),
-    );
+    return (code: DisplayCurrency) =>
+      (code === currency ? amount : amount.times(targets[code]).div(source)).toDecimalPlaces(SCALE);
   }
 
-  /** takenAt 是数量对应的时刻。数量和价格隔着拆股时，把数量换算到价格那一边。 */
-  value(holding: Holding, takenAt: Date, day: string): Amounts | undefined {
+  /** 换算成一种显示货币。缺少汇率时返回 undefined。 */
+  convert(money: Money, day: string, target: DisplayCurrency): Decimal | undefined {
+    return this.converter(money, day)?.(target);
+  }
+
+  /** 按某天的价格值多少钱，没有换算。没有价格时返回 undefined。 */
+  private worth(holding: Holding, takenAt: Date, day: string): Money | undefined {
     const { instrumentId, quantity } = holding;
-    if (quantity === null) {
-      return this.convert(holding.amount!, holding.amountCurrency!, day);
-    }
+    if (quantity === null) return { amount: holding.amount!, currency: holding.amountCurrency! };
     const cash = this.cash.get(instrumentId);
-    if (cash) return this.convert(quantity, cash, day);
+    if (cash) return { amount: quantity, currency: cash };
     const quote = this.quote(instrumentId, day);
     if (!quote) return undefined;
     const adjusted = this.quantityAt(instrumentId, quantity, takenAt, quote.asOf);
-    return this.convert(adjusted.times(quote.price), quote.currency, day);
+    return { amount: adjusted.times(quote.price), currency: quote.currency };
+  }
+
+  /** 用一种显示货币估值。takenAt 是数量对应的时刻，和价格隔着拆股时，把数量换算到价格那一边。 */
+  value(holding: Holding, takenAt: Date, day: string, target: DisplayCurrency) {
+    const worth = this.worth(holding, takenAt, day);
+    return worth && this.convert(worth, day, target);
+  }
+
+  /** 用三种显示货币估值。页面只显示一种，用 value。 */
+  values(holding: Holding, takenAt: Date, day: string): Amounts | undefined {
+    const worth = this.worth(holding, takenAt, day);
+    const convert = worth && this.converter(worth, day);
+    return convert && mapAmounts(convert);
   }
 
   /** from 时刻的数量，经过拆股后在 to 时刻是多少。 */

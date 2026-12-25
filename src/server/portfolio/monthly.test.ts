@@ -1,7 +1,8 @@
 import { expect, test } from "vite-plus/test";
 import { ensureInstruments } from "../accounts/snapshots";
 import { benchmarkRefs } from "../prices/benchmarks";
-import { getMonthly } from "./monthly";
+import { baselineOfMonths, getMonthly } from "./monthly";
+import { getPerformance } from "./performance";
 import { at, createPortfolio, holding, stock } from "./testing";
 
 const apple = stock("AAPL", "苹果");
@@ -15,7 +16,10 @@ async function setup(first: string) {
   await account.hold(at(first), [holding(apple, "10")]);
   const read = async () => {
     await account.recompute();
-    const { months, compared } = await db.transaction((tx) => getMonthly(tx, "USD", "2026-12-10"));
+    const { months, compared } = await db.transaction(async (tx) => {
+      const performance = await getPerformance(tx, "USD", baselineOfMonths("2026-12-10"));
+      return getMonthly(tx, performance!.points);
+    });
     return { compared, months: months.map((row) => ({ ...row, gain: row.gain.toString() })) };
   };
   return { ...portfolio, account, read };

@@ -270,9 +270,13 @@ export class JobEngine {
   }
 
   async syncingAccounts() {
-    const jobs = await this.#boss.findJobs<{ accountId: number }>(SYNC);
-    const pending = jobs.filter((job) => ["created", "retry", "active"].includes(job.state));
-    return new Set(pending.map((job) => job.data.accountId));
+    // 做完的任务会保留 7 天，而一次最多返回 1000 个，从旧的开始，所以只查没有做完的。
+    // 先查排队的再查正在执行的，这样查的过程中刚开始执行的也不会漏掉。
+    const queued = await this.#boss.findJobs<{ accountId: number }>(SYNC, { queued: true });
+    const active = await this.#boss.findJobs<{ accountId: number }>(SYNC, {
+      where: { state: "active" },
+    });
+    return new Set([...queued, ...active].map((job) => job.data.accountId));
   }
 }
 

@@ -33,8 +33,30 @@ export interface DayRange {
   to?: string;
 }
 
-/** 每条 daily_values 有 9 个参数，Postgres 一条语句最多 65535 个。 */
+/** 每条语句写多少行。几年的数据有二十多万行，分批是为了不占用太多内存。 */
 const BATCH = 5_000;
+
+type DailyValue = Omit<typeof dailyValues.$inferSelect, "id">;
+
+/** 每一列用一个数组传给数据库。逐行绑定参数的话，光是拼语句就比写入还慢。 */
+async function insertDailyValues(tx: Transaction, rows: DailyValue[]) {
+  const column = (field: keyof DailyValue) => sql.param(rows.map((row) => row[field]));
+  await tx.execute(sql`
+    insert into daily_values
+      (account_id, instrument_id, group_key, date, currency, value, net_flow, gain, existing)
+    select * from unnest(
+      ${column("accountId")}::bigint[],
+      ${column("instrumentId")}::bigint[],
+      ${column("groupKey")}::text[],
+      ${column("date")}::date[],
+      ${column("currency")}::display_currency[],
+      ${column("value")}::numeric[],
+      ${column("netFlow")}::numeric[],
+      ${column("gain")}::numeric[],
+      ${column("existing")}::numeric[]
+    )
+  `);
+}
 
 /** 重算一个账户在一段日期内的每日数据，其他日期不动。 */
 export async function recomputeAccount(deps: RecomputeDeps, accountId: number, range: DayRange) {
@@ -76,10 +98,14 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
       category === "transfer" && !recordCashFlows ? "existing" : category;
     const recorded = hasRecords ? await loadRecords(tx, accountId) : [];
     const ids = new Set(recorded.map((flow) => flow.instrumentId));
+    const currencies = new Set<string | null>();
     for (const state of [opening, ...states.values()]) {
-      for (const { instrumentId } of state?.holdings ?? []) ids.add(instrumentId);
+      for (const { instrumentId, amountCurrency } of state?.holdings ?? []) {
+        ids.add(instrumentId);
+        currencies.add(amountCurrency);
+      }
     }
-    const market = await MarketData.load(tx, [...ids], addDays(from, -1), today);
+    const market = await MarketData.load(tx, [...ids], addDays(from, -1), today, currencies);
     const overrides = await tx
       .select({ day: cashFlows.date, category: cashFlows.category })
       .from(cashFlows)
@@ -102,7 +128,7 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
       days,
       opening,
       states,
-      value: (holding, state, day) => market.value(holding, state.takenAt, day),
+      value: (holding, state, day) => market.values(holding, state.takenAt, day),
       platformFlows: hasRecords
         ? { transfer: recordedAs("transfer"), existing: recordedAs("existing") }
         : undefined,
@@ -125,7 +151,7 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
       })),
     );
     for (let start = 0; start < values.length; start += BATCH) {
-      await tx.insert(dailyValues).values(values.slice(start, start + BATCH));
+      await insertDailyValues(tx, values.slice(start, start + BATCH));
     }
     await saveDerivedFlows(tx, accountId, since, to, derived);
     if (to === today) {
@@ -223,7 +249,7 @@ function assignToDays(
       amount: null,
       amountCurrency: null,
     };
-    const value = market.value(holding, occurredAt!, day);
+    const value = market.values(holding, occurredAt!, day);
     if (!value) continue;
     const existing = flows.get(day);
     flows.set(day, existing ? mapAmounts((c) => existing[c].plus(value[c])) : value);

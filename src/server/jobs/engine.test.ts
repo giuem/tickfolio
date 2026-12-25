@@ -2,18 +2,18 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { eq, sql } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
-import { expect, onTestFinished, test, vi } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { connectAccount, type SyncDeps } from "../accounts/sync";
 import { accounts, snapshots } from "../db/schema";
-import { createTestDatabase } from "../db/testing";
+import { type Cleanup, createTestDatabase } from "../db/testing";
 import { CredentialsError, RateLimitedError } from "../providers/errors";
 import { createMemoryProvider, replay } from "../providers/testing";
 import { getJobs, JobEngine, replaceJobs } from "./engine";
 
-async function setup() {
+async function setup(onTestFinished: Cleanup) {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const { provider, state } = createMemoryProvider();
-  const { db, url } = await createTestDatabase();
+  const { db, url } = await createTestDatabase(onTestFinished);
   const { fetch } = replay({});
   const deps: SyncDeps = { db, key: randomBytes(32), fetch, findProvider: () => provider };
   const id = await connectAccount(deps, provider, { name: "主账户" }, { apiKey: "good-key" });
@@ -34,8 +34,8 @@ async function setup() {
   return { db, url, id, state, start, unblock, makeDue, idle, countSnapshots };
 }
 
-test("同时触发多次，只执行一次", async () => {
-  const { id, state, start, unblock, idle, countSnapshots } = await setup();
+test.concurrent("同时触发多次，只执行一次", async ({ onTestFinished }) => {
+  const { id, state, start, unblock, idle, countSnapshots } = await setup(onTestFinished);
   const engine = await start();
   await unblock();
   state.beforeReply = () => sleep(300);
@@ -48,8 +48,8 @@ test("同时触发多次，只执行一次", async () => {
   expect(await countSnapshots()).toBe(2);
 });
 
-test("到时间的账户自动更新，没到时间和停用的不更新", async () => {
-  const { db, id, state, start, makeDue, idle } = await setup();
+test.concurrent("到时间的账户自动更新，没到时间和停用的不更新", async ({ onTestFinished }) => {
+  const { db, id, state, start, makeDue, idle } = await setup(onTestFinished);
   const engine = await start();
   await engine.enqueueDue();
   await sleep(1_500);
@@ -68,8 +68,10 @@ test("到时间的账户自动更新，没到时间和停用的不更新", async
   expect((await engine.syncingAccounts()).size).toBe(0);
 });
 
-test("凭证失效后不自动更新，改好权限后手动更新就能用原来的 key 恢复", async () => {
-  const { db, id, state, start, unblock, idle, countSnapshots } = await setup();
+test.concurrent("凭证失效后不自动更新，改好权限后手动更新就能用原来的 key 恢复", async ({
+  onTestFinished,
+}) => {
+  const { db, id, state, start, unblock, idle, countSnapshots } = await setup(onTestFinished);
   const read = async () => (await db.select().from(accounts).where(eq(accounts.id, id)))[0]!;
   const engine = await start();
   await unblock();
@@ -92,8 +94,8 @@ test("凭证失效后不自动更新，改好权限后手动更新就能用原�
   expect(await countSnapshots()).toBe(2);
 });
 
-test("停用的账户不能手动更新，更新期间停用的保持停用", async () => {
-  const { db, id, state, start, unblock, idle } = await setup();
+test.concurrent("停用的账户不能手动更新，更新期间停用的保持停用", async ({ onTestFinished }) => {
+  const { db, id, state, start, unblock, idle } = await setup(onTestFinished);
   const disable = () => db.update(accounts).set({ status: "disabled" }).where(eq(accounts.id, id));
   const engine = await start();
   await unblock();
@@ -108,8 +110,8 @@ test("停用的账户不能手动更新，更新期间停用的保持停用", as
   expect(await engine.requestSync(id)).toEqual({ state: "unavailable" });
 });
 
-test("手动更新遵守最短间隔和平台的限流时间", async () => {
-  const { id, state, start, unblock, idle } = await setup();
+test.concurrent("手动更新遵守最短间隔和平台的限流时间", async ({ onTestFinished }) => {
+  const { id, state, start, unblock, idle } = await setup(onTestFinished);
   const engine = await start();
   expect(await engine.requestSync(id)).toMatchObject({ state: "too_soon" });
 
@@ -121,8 +123,8 @@ test("手动更新遵守最短间隔和平台的限流时间", async () => {
   expect(await engine.requestSync(id)).toEqual({ state: "too_soon", retryAt });
 });
 
-test("停止时等正在跑的任务完成", async () => {
-  const { id, state, start, unblock, countSnapshots } = await setup();
+test.concurrent("停止时等正在跑的任务完成", async ({ onTestFinished }) => {
+  const { id, state, start, unblock, countSnapshots } = await setup(onTestFinished);
   const engine = await start();
   await unblock();
   state.beforeReply = () => sleep(800);
@@ -132,8 +134,8 @@ test("停止时等正在跑的任务完成", async () => {
   expect(await countSnapshots()).toBe(2);
 });
 
-test("停止超时的任务，重启后重新执行", async () => {
-  const { id, state, start, unblock, idle, countSnapshots } = await setup();
+test.concurrent("停止超时的任务，重启后重新执行", async ({ onTestFinished }) => {
+  const { id, state, start, unblock, idle, countSnapshots } = await setup(onTestFinished);
   const first = await start();
   await unblock();
   let release = () => {};
@@ -153,8 +155,8 @@ test("停止超时的任务，重启后重新执行", async () => {
   expect(await countSnapshots()).toBe(2);
 });
 
-test("进程崩溃时没做完的任务，重启后重新执行", async () => {
-  const { db, url, id, state, start, unblock, idle } = await setup();
+test.concurrent("进程崩溃时没做完的任务，重启后重新执行", async ({ onTestFinished }) => {
+  const { db, url, id, state, start, unblock, idle } = await setup(onTestFinished);
   const engine = await start();
   await engine.stop();
   await unblock();
@@ -173,8 +175,40 @@ test("进程崩溃时没做完的任务，重启后重新执行", async () => {
   expect(state.calls).toBe(1);
 });
 
-test("热更新重新启动时，先停掉原来的引擎，同时启动几次也只留一个", async () => {
-  const { start } = await setup();
+test.concurrent("做完的任务再多，也能看到正在更新的账户", async ({ onTestFinished }) => {
+  const { url, id, state, start, unblock, idle } = await setup(onTestFinished);
+  await (await start()).stop();
+  // 做完的任务会保留几天。pg-boss 一次最多返回 1000 个，所以放 1001 个。
+  const boss = new PgBoss({ connectionString: url, schedule: false, supervise: false });
+  await boss.start();
+  onTestFinished(() => boss.stop({ graceful: false }));
+  const finished = Array.from({ length: 1001 }, (_, n) => ({
+    data: { accountId: -1 },
+    singletonKey: `finished-${n}`,
+  }));
+  await boss.insert("sync-account", finished);
+  const taken = await boss.fetch("sync-account", { batchSize: finished.length });
+  expect(taken).toHaveLength(finished.length);
+  await boss.complete(
+    "sync-account",
+    taken.map((job) => job.id),
+  );
+
+  const engine = await start();
+  await unblock();
+  let release = () => {};
+  state.beforeReply = () => new Promise<void>((resolve) => (release = resolve));
+  await engine.requestSync(id);
+  await vi.waitFor(() => expect(state.calls).toBe(1), 5_000);
+  expect(await engine.syncingAccounts()).toEqual(new Set([id]));
+  release();
+  await idle(engine);
+});
+
+test.concurrent("热更新重新启动时，先停掉原来的引擎，同时启动几次也只留一个", async ({
+  onTestFinished,
+}) => {
+  const { start } = await setup(onTestFinished);
   const running = new Set<JobEngine>();
   let most = 0;
   const create = async () => {

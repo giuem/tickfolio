@@ -26,7 +26,9 @@ jobs:
           POSTGRES_DB: tickfolio
           POSTGRES_PASSWORD: tickfolio
         ports: ["5432:5432"]
+        # 数据放在内存里。测试库用完就删，不需要落盘。
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U tickfolio"
           --health-interval 2s
           --health-timeout 3s
@@ -41,7 +43,8 @@ jobs:
           run-install: false
       - run: vp install --frozen-lockfile
       - run: vp check
-      - run: vp test run
+      # 测试主要在等数据库，runner 只有 2 个核时默认只开 1 个进程。
+      - run: vp test run --maxWorkers=3
       - run: vp build
       - name: 确认生成的路由和迁移文件已提交
         run: |

@@ -3,6 +3,7 @@ import { ensureInstruments, type Transaction } from "../accounts/snapshots";
 import { addDays, toDay } from "../calendar";
 import type { Database } from "../db/client";
 import {
+  accounts,
   cashFlows,
   contributions,
   fxRates,
@@ -48,8 +49,10 @@ function nextCheck({ kind, market }: InstrumentRow, now: Date) {
 const heldInstruments = sql`(
   select ${positions.instrumentId} from ${positions}
   where ${positions.snapshotId} in (
-    select distinct on (${snapshots.accountId}) ${snapshots.id} from ${snapshots}
-    order by ${snapshots.accountId}, ${snapshots.takenAt} desc, ${snapshots.id} desc
+    select newest.id from ${accounts} cross join lateral (
+      select ${snapshots.id} from ${snapshots} where ${snapshots.accountId} = ${accounts.id}
+      order by ${snapshots.takenAt} desc, ${snapshots.id} desc limit 1
+    ) newest
   )
 )`;
 

@@ -1,4 +1,4 @@
-import { and, eq, max, min, ne } from "drizzle-orm";
+import { and, eq, max, ne, sql } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
@@ -10,11 +10,11 @@ import { getAttribution } from "./attribution";
 import { getBenchmarks } from "./benchmarks";
 import type { DisplayCurrency } from "./calculate";
 import { getFreshness } from "./freshness";
-import { getHoldings } from "./holdings";
+import { getHoldings, loadFigures } from "./holdings";
 import { getInvested } from "./invested";
 import { moneyWeighted } from "./money-weighted";
-import { getMonthly } from "./monthly";
-import { getPerformance } from "./performance";
+import { baselineOfMonths, getMonthly } from "./monthly";
+import { accountSpan, getPeriod, loadDays, performanceSince, startOf } from "./performance";
 import { baselineOf, type Range } from "./ranges";
 import { readConsistently } from "./read";
 import { inScope, resolveTag, type Scope } from "./scope";
@@ -32,20 +32,22 @@ export interface OverviewQuery {
  */
 async function completeSince(tx: Transaction, scope: Scope) {
   if ((await tx.$count(backfills)) === 0) return null;
-  const starts = tx
-    .select({ accountId: dailyValues.accountId, first: min(dailyValues.date).as("first") })
-    .from(dailyValues)
-    .where(and(eq(dailyValues.currency, "USD"), inScope(dailyValues.accountId, scope)))
-    .groupBy(dailyValues.accountId)
-    .as("starts");
+  const span = accountSpan(tx);
   const [latest] = await tx
-    .select({ first: max(starts.first) })
-    .from(starts)
+    .select({ first: max(span.first) })
+    .from(accounts)
+    .innerJoinLateral(span, sql`true`)
     .innerJoin(
       dailyValues,
-      and(eq(dailyValues.accountId, starts.accountId), eq(dailyValues.date, starts.first)),
+      and(eq(dailyValues.accountId, accounts.id), eq(dailyValues.date, span.first)),
     )
-    .where(and(eq(dailyValues.currency, "USD"), ne(dailyValues.existing, "0")));
+    .where(
+      and(
+        eq(dailyValues.currency, "USD"),
+        ne(dailyValues.existing, "0"),
+        inScope(accounts.id, scope),
+      ),
+    );
   return latest?.first ?? null;
 }
 
@@ -59,19 +61,33 @@ export function getOverview(
     const freshness = await getFreshness(tx, findProvider, now);
     const { tag: selected, scope, tags } = await resolveTag(tx, tag);
     const filter = { tag: selected?.id, tags };
-    const { through, total, groups, movers } = await getHoldings(tx, currency, scope);
-    const performance = await getPerformance(tx, currency, baselineOf(range, through), scope);
-    if (!performance) {
+    const period = await getPeriod(tx, scope);
+    if (!period) {
       const connected = (await tx.$count(accounts, inScope(accounts.id, scope))) > 0;
       return { state: "empty" as const, filter, connected };
     }
-    const complete = await completeSince(tx, scope);
+    const { through } = period;
+    // 走势图和月度收益的时间几乎总是重叠，每日合计只读一次。
+    const from = startOf(period, baselineOf(range, through));
+    const monthsFrom = startOf(period, baselineOfMonths(through));
+    const earliest = from < monthsFrom ? from : monthsFrom;
+    const days = await loadDays(tx, currency, { from: earliest, through }, scope);
+    const performance = performanceSince(days, from);
+    const { netFlow, existing, gain, date } = dailyValues;
     const amount = (value: string) => new Decimal(value);
+    const figures = await loadFigures(tx, currency, period, scope, {
+      netFlow: sql`sum(${netFlow})`.mapWith(amount),
+      existing: sql`sum(${existing})`.mapWith(amount),
+      /** 走势图那段时间的收益。 */
+      rangeGain: sql`coalesce(sum(${gain}) filter (where ${date} > ${from}), 0)`.mapWith(amount),
+    });
+    const { total, groups, movers } = await getHoldings(tx, currency, scope, { period, figures });
+    const complete = await completeSince(tx, scope);
     const toShare = ({ label, value }: (typeof groups.category)[number]) => ({ label, value });
     return {
       state: "ready" as const,
       filter,
-      invested: await getInvested(tx, currency, { through, tag: selected }),
+      invested: await getInvested(tx, currency, figures, selected),
       /** 每日数据还没有算到今天时，算到了哪天。 */
       behind: through < toDay(now) ? through : null,
       total,
@@ -87,7 +103,7 @@ export function getOverview(
         moneyWeighted: moneyWeighted(performance.points),
         maxDrawdown: performance.maxDrawdown,
         /** 这一天之前缺少一部分账户。 */
-        incompleteBefore: complete && complete > performance.from ? complete : null,
+        incompleteBefore: complete && complete > from ? complete : null,
         points: performance.points.map((point) => ({
           date: point.date,
           value: amount(point.value),
@@ -102,7 +118,7 @@ export function getOverview(
           performance.points.map(({ date }) => date),
         ),
       },
-      monthly: await getMonthly(tx, currency, through, scope),
+      monthly: await getMonthly(tx, performanceSince(days, monthsFrom).points),
       groups: { category: groups.category.map(toShare), account: groups.account.map(toShare) },
       /** 走势图那段时间里，各类别和各平台的占比怎么变化。 */
       allocation: await getAllocation(
@@ -114,7 +130,10 @@ export function getOverview(
       ),
       movers,
       /** 走势图那段时间的收益来自哪些资产。 */
-      attribution: await getAttribution(tx, currency, { from: performance.from, through }, scope),
+      attribution: await getAttribution(
+        tx,
+        figures.map(({ rangeGain, ...row }) => ({ ...row, gain: rangeGain })),
+      ),
       freshness,
     };
   });

@@ -31,9 +31,17 @@ export default defineConfig({
     ? [solid({ ssr: true })]
     : [
         tailwindcss(),
-        nitro({ plugins: ["src/server/startup.ts"] }),
+        // 构建时把静态资源压好，浏览器支持时直接发压缩过的文件。
+        nitro({ plugins: ["src/server/startup.ts"], compressPublicAssets: true }),
         tanstackStart(),
         solid({ ssr: true }),
       ],
-  test: { environment: "node", include: ["src/**/*.test.ts"] },
+  test: {
+    environment: "node",
+    include: ["src/**/*.test.ts"],
+    // 同一个文件里同时跑的测试数。每个任务引擎占十几个数据库连接，再多会超过 Postgres 默认的 100 个。
+    maxConcurrency: 2,
+    // 任务引擎的测试要等 pg-boss 轮询，每次最多 1 秒。机器忙的时候加起来会超过默认的 5 秒。
+    testTimeout: 15_000,
+  },
 });

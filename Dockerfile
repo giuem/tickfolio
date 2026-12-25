@@ -16,6 +16,6 @@ COPY --from=build /app/.output ./.output
 COPY drizzle ./drizzle
 USER node
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=6s --start-period=10s \
+HEALTHCHECK --interval=30s --timeout=6s --start-period=10s --start-interval=1s \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 CMD ["node", ".output/server/index.mjs"]

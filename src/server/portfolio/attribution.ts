@@ -1,10 +1,8 @@
-import { and, eq, gt, inArray, lte, sql } from "drizzle-orm";
+import { inArray } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
-import { dailyValues, instruments } from "../db/schema";
+import { instruments } from "../db/schema";
 import { Decimal } from "../decimal";
-import type { DisplayCurrency } from "./calculate";
 import { loadGroupNames } from "./holdings";
-import { inScope, type Scope } from "./scope";
 
 /** 赚得最多和亏得最多的各列几项。 */
 const TOP = 5;
@@ -12,33 +10,18 @@ const TOP = 5;
 const sumOf = (gains: readonly Decimal[]) => Decimal.sum(0, ...gains);
 
 /**
- * from 之后到 through 为止，每个资产赚了或亏了多少，包括已经清仓的。
+ * 一段时间里，每个资产赚了或亏了多少，包括已经清仓的。rows 是这段时间的合计，每处持仓一行。
  * 所有部分相加等于 getPerformance 的收益。几个账户都有的同一资产合并成一项。
  */
 export async function getAttribution(
   tx: Transaction,
-  currency: DisplayCurrency,
-  { from, through }: { from: string; through: string },
-  scope?: Scope,
+  rows: readonly {
+    accountId: number;
+    instrumentId: number | null;
+    groupKey: string | null;
+    gain: Decimal;
+  }[],
 ) {
-  const { accountId, instrumentId, groupKey, date, gain } = dailyValues;
-  const rows = await tx
-    .select({
-      accountId,
-      instrumentId,
-      groupKey,
-      gain: sql`sum(${gain})`.mapWith((value: string) => new Decimal(value)),
-    })
-    .from(dailyValues)
-    .where(
-      and(
-        eq(dailyValues.currency, currency),
-        gt(date, from),
-        lte(date, through),
-        inScope(accountId, scope),
-      ),
-    )
-    .groupBy(accountId, instrumentId, groupKey);
   const ids = [...new Set(rows.flatMap((row) => row.instrumentId ?? []))];
   const keys = [...new Set(rows.flatMap((row) => row.groupKey ?? []))];
   const named = await tx

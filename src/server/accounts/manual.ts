@@ -135,6 +135,22 @@ async function loadHeads(tx: Transaction, accountId: number): Promise<Head[]> {
     .from(snapshots)
     .where(eq(snapshots.accountId, accountId))
     .orderBy(asc(snapshots.takenAt), desc(snapshots.id));
+  return withRows(tx, heads);
+}
+
+/** 最新的一份快照，没有时为空。 */
+async function loadLatestHead(tx: Transaction, accountId: number): Promise<Head | undefined> {
+  const latest = await tx
+    .select({ id: snapshots.id, takenAt: snapshots.takenAt })
+    .from(snapshots)
+    .where(eq(snapshots.accountId, accountId))
+    .orderBy(desc(snapshots.takenAt), desc(snapshots.id))
+    .limit(1);
+  return (await withRows(tx, latest))[0];
+}
+
+/** 加上每份快照里的持仓。 */
+async function withRows(tx: Transaction, heads: { id: number; takenAt: Date }[]): Promise<Head[]> {
   if (heads.length === 0) return [];
   const rows = await tx
     .select()
@@ -144,7 +160,8 @@ async function loadHeads(tx: Transaction, accountId: number): Promise<Head[]> {
         positions.snapshotId,
         heads.map((head) => head.id),
       ),
-    );
+    )
+    .orderBy(positions.id);
   const rowsOf = Map.groupBy(rows, (row) => row.snapshotId);
   return heads.map(({ id, takenAt }) => ({
     takenAt,
@@ -204,12 +221,18 @@ export interface ManualHolding {
 /** 手动账户现在的持仓。 */
 export async function listManualHoldings(db: Database, accountId: number) {
   return db.transaction(async (tx): Promise<ManualHolding[]> => {
-    const head = (await loadHeads(tx, accountId)).at(-1);
+    const head = await loadLatestHead(tx, accountId);
     if (!head || head.rows.length === 0) return [];
     const ids = head.rows.map((row) => row.instrumentId);
     const now = new Date();
     const today = toDay(now);
-    const market = await MarketData.load(tx, ids, today, today);
+    const market = await MarketData.load(
+      tx,
+      ids,
+      today,
+      today,
+      head.rows.map((row) => row.amountCurrency ?? null),
+    );
     const refs = await tx.select().from(instruments).where(inArray(instruments.id, ids));
     const refOf = new Map(refs.map((ref) => [ref.id, ref]));
     return head.rows.map((row) => {
@@ -236,7 +259,7 @@ export async function listManualHoldings(db: Database, accountId: number) {
             : market.quantityAt(row.instrumentId, holding.quantity, head.takenAt, now),
         amount: holding.amount ?? undefined,
         price: quote && { value: quote.price, currency: quote.currency, day: toDay(quote.asOf) },
-        value: market.value(holding, head.takenAt, today),
+        value: market.values(holding, head.takenAt, today),
       };
     });
   });

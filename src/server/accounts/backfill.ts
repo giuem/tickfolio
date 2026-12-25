@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lte, min, or, sql } from "drizzle-orm";
 import { addDays, eachDay, toDay } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts, backfills, instruments, positions, prices, snapshots } from "../db/schema";
@@ -49,15 +49,24 @@ export async function stopBackfill(db: Database, accountId: number) {
   await db.delete(backfills).where(eq(backfills.accountId, accountId));
 }
 
-/** 每个有快照的日子，以及当天的第一份。 */
-function listSnapshotDays(db: Database, accountId: number) {
-  const day = sql<string>`to_char(${snapshots.takenAt} at time zone 'Asia/Shanghai', 'YYYY-MM-DD')`;
-  return db
-    .select({ day, first: sql<Date>`min(${snapshots.takenAt})`.mapWith(snapshots.takenAt) })
+/** 隔了至少一天才有下一份快照的地方：缺口之后的那天、当天的第一份快照，以及缺口之前的那天。 */
+function listJumps(db: Database, accountId: number) {
+  const day = sql<string>`(${snapshots.takenAt} at time zone 'Asia/Shanghai')::date`;
+  const days = db
+    .select({
+      day: day.as("day"),
+      first: min(snapshots.takenAt).as("first"),
+      previous: sql<string>`lag(${day}) over (order by ${day})`.as("previous"),
+    })
     .from(snapshots)
     .where(eq(snapshots.accountId, accountId))
     .groupBy(day)
-    .orderBy(asc(day));
+    .as("days");
+  return db
+    .select({ day: days.day, first: days.first, previous: days.previous })
+    .from(days)
+    .where(sql`${days.day} - ${days.previous} > 1`)
+    .orderBy(asc(days.day));
 }
 
 /** 这个市场开市的日子。节假日没有收盘价，所以看持有过的资产哪些天有价格。 */
@@ -92,11 +101,10 @@ export async function findGaps(
   { history }: Pick<PositionProvider, "history">,
 ) {
   if (!history) return [];
-  const taken = await listSnapshotDays(db, accountId);
-  const between = taken.slice(1).flatMap(({ day, first }, index) => {
-    const days = eachDay(addDays(taken[index]!.day, 1), addDays(day, -1));
-    return days.length > 0 ? [{ before: first, days }] : [];
-  });
+  const between = (await listJumps(db, accountId)).map(({ day, first, previous }) => ({
+    before: first!,
+    days: eachDay(addDays(previous, 1), addDays(day, -1)),
+  }));
   if (between.length === 0) return [];
   const { market } = history;
   const sessions = market ? await listSessions(db, accountId, market) : undefined;
@@ -108,15 +116,18 @@ export async function findGaps(
 
 /** 问平台最早能补到哪天。已经补到头时返回 undefined。 */
 export async function findEarliestDay(deps: SyncDeps, accountId: number) {
-  const [first] = await listSnapshotDays(deps.db, accountId);
+  const [first] = await deps.db
+    .select({ takenAt: min(snapshots.takenAt) })
+    .from(snapshots)
+    .where(eq(snapshots.accountId, accountId));
   const account = await findAccount(deps, accountId);
   const provider = deps.findProvider(account.providerId);
-  if (!first || !provider.history) return undefined;
+  if (!first?.takenAt || !provider.history) return undefined;
   const credentials = await loadCredentials(deps, accountId, provider);
   const signal = deps.signal ?? new AbortController().signal;
   const ctx = { credentials, fetch: deps.fetch, signal, now: new Date() };
-  const day = await provider.history.earliest(ctx, first.first);
-  return day && day < first.day ? day : undefined;
+  const day = await provider.history.earliest(ctx, first.takenAt);
+  return day && day < toDay(first.takenAt) ? day : undefined;
 }
 
 /** 现在可以接着补的账户。 */

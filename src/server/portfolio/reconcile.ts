@@ -28,9 +28,12 @@ export async function reconcile(db: Database, accountId: number) {
   // 日终报表的总资产是当时的，之后行情已经变了，所以用同一份报表里的金额核对。
   const isReport = account.lastSuccessAt !== null && snapshot.takenAt < account.lastSuccessAt;
   const day = toDay(isReport ? snapshot.takenAt : new Date());
-  const market = await db.transaction((tx) => MarketData.load(tx, [], day, day));
+  const { reportedCurrency } = account;
+  const market = await db.transaction((tx) =>
+    MarketData.load(tx, [], day, day, [reportedCurrency]),
+  );
   const total = new Decimal(account.reportedTotal);
-  const reported = market.convert(total, account.reportedCurrency, day)?.USD;
+  const reported = market.convert({ amount: total, currency: reportedCurrency }, day, "USD");
   if (!reported) return;
   const computed = isReport
     ? await valueOfReport(db, snapshot)
@@ -64,13 +67,21 @@ async function valueOfReport(db: Database, { id, takenAt }: typeof snapshots.$in
   const held = await db.select().from(positions).where(eq(positions.snapshotId, id));
   const ids = held.map((position) => position.instrumentId);
   const day = toDay(takenAt);
-  const market = await db.transaction((tx) => MarketData.load(tx, ids, day, day));
+  const market = await db.transaction((tx) =>
+    MarketData.load(
+      tx,
+      ids,
+      day,
+      day,
+      held.map((position) => position.amountCurrency),
+    ),
+  );
   return held.reduce((total, { instrumentId, quantity, amount, amountCurrency }) => {
     // 报表给出单价的资产有金额，现金只有数量。
     const holding =
       amount === null
         ? { instrumentId, quantity: new Decimal(quantity!), amount, amountCurrency }
         : { instrumentId, quantity: null, amount: new Decimal(amount), amountCurrency };
-    return total.plus(market.value(holding, takenAt, day)?.USD ?? 0);
+    return total.plus(market.value(holding, takenAt, day, "USD") ?? 0);
   }, new Decimal(0));
 }

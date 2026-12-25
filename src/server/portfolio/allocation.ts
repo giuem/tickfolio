@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { accounts, dailyValues, instruments } from "../db/schema";
-import { Decimal } from "../decimal";
+import { Decimal, Ratio } from "../decimal";
 import type { DisplayCurrency } from "./calculate";
 import { categoryOf } from "./category";
 import { inScope, type Scope } from "./scope";
@@ -30,28 +30,24 @@ export async function getAllocation(
 ) {
   const days = sampleDays(allDays);
   const { accountId, instrumentId, groupKey, date, value } = dailyValues;
-  const inDefi = sql<boolean>`${groupKey} is not null`;
+  // 每个资产的类别由 categoryOf 决定，传给数据库在那里汇总，不用取回每个资产每天的金额。
+  const known = await tx.select().from(instruments);
+  const kinds = sql`unnest(
+    ${sql.param(known.map(({ id }) => id))}::bigint[],
+    ${sql.param(known.map((instrument) => categoryOf(instrument, false)))}::text[]
+  ) as kinds(id, category)`;
+  const category = sql<string>`case when ${groupKey} is null then kinds.category else 'DeFi' end`;
   const rows = await tx
     .select({
       date,
       accountId,
-      instrumentId,
-      inDefi,
+      category,
       value: sql`sum(${value})`.mapWith((text: string) => new Decimal(text)),
     })
     .from(dailyValues)
-    .where(
-      and(
-        eq(dailyValues.currency, currency),
-        inArray(date, days),
-        sql`${instrumentId} is not null`,
-        inScope(accountId, scope),
-      ),
-    )
-    .groupBy(date, accountId, instrumentId, inDefi);
-  const ids = [...new Set(rows.map((row) => row.instrumentId!))];
-  const held = await tx.select().from(instruments).where(inArray(instruments.id, ids));
-  const instrumentOf = new Map(held.map((row) => [row.id, row]));
+    .innerJoin(kinds, eq(instrumentId, sql`kinds.id`))
+    .where(and(eq(dailyValues.currency, currency), inArray(date, days), inScope(accountId, scope)))
+    .groupBy(date, accountId, category);
   const names = await tx.select({ id: accounts.id, name: accounts.name }).from(accounts);
   const accountName = new Map(names.map(({ id, name }) => [String(id), name]));
 
@@ -62,22 +58,21 @@ export async function getAllocation(
   const seriesBy = (dimension: Dimension) => {
     const groups = new Map<string, Map<string, Decimal>>();
     for (const row of rows) {
-      const key =
-        dimension === "account"
-          ? String(row.accountId)
-          : categoryOf(instrumentOf.get(row.instrumentId!)!, row.inDefi);
+      const key = dimension === "account" ? String(row.accountId) : row.category;
       const group = groups.get(key) ?? new Map<string, Decimal>();
       group.set(row.date, (group.get(row.date) ?? new Decimal(0)).plus(row.value));
       groups.set(key, group);
     }
-    const known = order[dimension].map(({ key }) => key);
-    const past = [...groups.keys()].filter((key) => !known.includes(key)).toSorted();
-    return [...known, ...past].map((key) => ({
+    const current = order[dimension].map(({ key }) => key);
+    const past = [...groups.keys()].filter((key) => !current.includes(key)).toSorted();
+    return [...current, ...past].map((key) => ({
       label: dimension === "account" ? accountName.get(key)! : key,
       shares: days.map((day) => {
         const total = totals.get(day);
         const part = groups.get(key)?.get(day);
-        return part && total?.gt(0) ? part.div(total).toDecimalPlaces(4).toString() : "0";
+        return part && total?.gt(0)
+          ? new Ratio(part).div(total).toDecimalPlaces(4).toString()
+          : "0";
       }),
     }));
   };

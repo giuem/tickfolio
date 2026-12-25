@@ -212,6 +212,10 @@ export const positions = pgTable(
       sql`coalesce(${t.quantity} < 0, false)`,
     ),
     index("positions_instrument").on(t.instrumentId),
+    // 查 DeFi 仓位最近的名称。
+    index("positions_group")
+      .on(t.groupKey, t.id)
+      .where(sql`${t.groupKey} is not null`),
     check("positions_has_value", sql`${t.quantity} is not null or ${t.amount} is not null`),
     check(
       "positions_amount_has_currency",
@@ -345,7 +349,8 @@ export const dailyValues = pgTable(
     unique("daily_values_identity")
       .on(t.accountId, t.instrumentId, t.groupKey, t.date, t.currency)
       .nullsNotDistinct(),
-    index("daily_values_currency_date").on(t.currency, t.date),
+    // account_id 在中间，每个账户的第一天和最后一天可以直接从索引两端取。只按日期查时，Postgres 会逐个账户跳着扫描。
+    index("daily_values_currency_account_date").on(t.currency, t.accountId, t.date),
   ],
 );
 

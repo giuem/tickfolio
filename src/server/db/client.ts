@@ -9,6 +9,8 @@ export function createDb(connectionString: string) {
   const pool = new Pool({
     connectionString,
     connectionTimeoutMillis: 5_000,
+    // 汇总每日数据时，Postgres 会高估分组的数量，默认的 4MB 放不下，改成写临时文件的排序，慢一倍。
+    options: "-c work_mem=16MB",
     // 页面代码和启动插件会打包成两份模块，各有一个连接池。空闲连接不应该拖住进程退出。
     allowExitOnIdle: true,
   });

@@ -1,16 +1,14 @@
 import type { Transaction } from "../accounts/snapshots";
 import { Decimal } from "../decimal";
 import { getBenchmarks } from "./benchmarks";
-import type { DisplayCurrency } from "./calculate";
-import { getPerformance } from "./performance";
-import type { Scope } from "./scope";
+import type { PerformancePoint } from "./performance";
 
 /** 最多显示几个月。 */
 const MONTHS = 24;
 const COMPARED = "SPX";
 
 /** 从 through 所在的月份往前数，第一个要显示的月份的前一天。 */
-function baselineOfMonths(through: string) {
+export function baselineOfMonths(through: string) {
   const [year, month] = through.split("-").map(Number) as [number, number];
   return new Date(Date.UTC(year, month - MONTHS, 0)).toISOString().slice(0, 10);
 }
@@ -22,15 +20,11 @@ function rateBetween(before: string, after: string) {
   return new Decimal(after).plus(1).div(base).minus(1).toDecimalPlaces(6).toString();
 }
 
-/** 最近每个月的收益率和收益，以及标普 500 同期的涨跌幅。第一个月从有数据的那天算起，这个月算到现在。 */
-export async function getMonthly(
-  tx: Transaction,
-  currency: DisplayCurrency,
-  through: string,
-  scope?: Scope,
-) {
-  const performance = await getPerformance(tx, currency, baselineOfMonths(through), scope);
-  const points = performance?.points ?? [];
+/**
+ * 最近每个月的收益率和收益，以及标普 500 同期的涨跌幅。第一个月从有数据的那天算起，这个月算到现在。
+ * points 是从 baselineOfMonths 开始的每日表现。
+ */
+export async function getMonthly(tx: Transaction, points: readonly PerformancePoint[]) {
   const monthOf = (index: number) => points[index]?.date.slice(0, 7);
   /** 期初，以及之后每个月的最后一天。 */
   const ends = points.flatMap((_, index) =>

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lt, lte, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, lte, sql, type SQL } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { addDays, startOfDay, toDay } from "../calendar";
 import { accounts, dailyValues, instruments, positions, snapshots } from "../db/schema";
@@ -7,7 +7,7 @@ import { expectedPriceDay } from "../prices/sessions";
 import { type DisplayCurrency, placeKey } from "./calculate";
 import { categoryOf } from "./category";
 import { MarketData } from "./market-data";
-import { getPeriod } from "./performance";
+import { getPeriod, type Period } from "./performance";
 import { inScope, type Scope } from "./scope";
 
 /** 昨天的金额 + dayFlow + dayGain = value。 */
@@ -17,6 +17,13 @@ interface Figures {
   dayGain: Decimal;
   /** 累计收益。 */
   gain: Decimal;
+}
+
+/** 某个账户在某一处的某个资产。instrumentId 为空的是账户层面的差额。 */
+interface PlacedFigures extends Figures {
+  accountId: number;
+  instrumentId: number | null;
+  groupKey: string | null;
 }
 
 const ZERO = new Decimal(0);
@@ -39,12 +46,14 @@ const decimal = (value: string) => new Decimal(value);
 /**
  * 每个账户在每一处的每个资产：through 当天的金额和收益，以及累计收益。
  * 第一天的金额是期初，所以那天的收益不计入，和 getPerformance 一致。
+ * 要读全部每日数据，所以同一个页面需要的其他合计放在 extra 里一起算。
  */
-async function loadFigures(
+export async function loadFigures<Extra extends Record<string, SQL>>(
   tx: Transaction,
   currency: DisplayCurrency,
-  { first, through }: { first: string; through: string },
+  { first, through }: Period,
   scope: Scope,
+  extra: Extra,
 ) {
   const { accountId, instrumentId, groupKey, date, value, netFlow, gain } = dailyValues;
   const isLast = sql`${date} = ${through}`;
@@ -60,6 +69,7 @@ async function loadFigures(
         decimal,
       ),
       gain: sql`coalesce(sum(${gain}) filter (where ${afterFirst}), 0)`.mapWith(decimal),
+      ...extra,
     })
     .from(dailyValues)
     .where(and(eq(dailyValues.currency, currency), lte(date, through), inScope(accountId, scope)))
@@ -98,11 +108,19 @@ type Position = Awaited<ReturnType<typeof loadPositions>>[number];
 
 /** DeFi 仓位的名称，包括已经退出的。改过名的用最近的。 */
 export async function loadGroupNames(tx: Transaction, ids: number[], keys: string[]) {
-  const rows = await tx
-    .selectDistinctOn([positions.groupKey], { key: positions.groupKey, name: positions.groupName })
+  const wanted = sql<string>`wanted.key`;
+  // 每次更新都会写一份全部仓位，所以逐个仓位取最后一条，不把历史都读出来。
+  const newest = tx
+    .select({ name: positions.groupName })
     .from(positions)
-    .where(and(inArray(positions.instrumentId, ids), inArray(positions.groupKey, keys)))
-    .orderBy(positions.groupKey, desc(positions.id));
+    .where(and(eq(positions.groupKey, wanted), inArray(positions.instrumentId, ids)))
+    .orderBy(desc(positions.id))
+    .limit(1)
+    .as("newest");
+  const rows = await tx
+    .select({ key: wanted, name: newest.name })
+    .from(sql`unnest(${sql.param(keys)}::text[]) as wanted(key)`)
+    .crossJoinLateral(newest);
   return new Map(rows.map(({ key, name }) => [key, name]));
 }
 
@@ -146,21 +164,36 @@ function describePrice(
   return day && day < expectedPriceDay(kind, today) ? { kind: "old", day } : null;
 }
 
-/** 当前持仓。金额和收益都来自每日数据，所以不论怎么分组，合计都和总览一致。 */
-export async function getHoldings(tx: Transaction, currency: DisplayCurrency, scope?: Scope) {
+/**
+ * 当前持仓。金额和收益都来自每日数据，所以不论怎么分组，合计都和总览一致。
+ * 已经用 loadFigures 取过合计时用 loaded 传进来，不再重复读。
+ */
+export async function getHoldings(
+  tx: Transaction,
+  currency: DisplayCurrency,
+  scope?: Scope,
+  loaded?: { period: Period; figures: PlacedFigures[] },
+) {
   const today = toDay(new Date());
-  const period = await getPeriod(tx, scope);
+  const period = loaded?.period ?? (await getPeriod(tx, scope));
   const through = period?.through ?? today;
-  const figures = period ? await loadFigures(tx, currency, period, scope) : [];
+  const figures: PlacedFigures[] =
+    loaded?.figures ?? (period ? await loadFigures(tx, currency, period, scope, {}) : []);
   const held = await loadPositions(tx, through, scope);
   const names = await tx.select({ id: accounts.id, name: accounts.name }).from(accounts);
   const accountName = new Map(names.map(({ id, name }) => [id, name]));
   const ids = [...new Set([...figures, ...held].flatMap((row) => row.instrumentId ?? []))];
   const instrumentRows = await tx.select().from(instruments).where(inArray(instruments.id, ids));
   const instrumentOf = new Map(instrumentRows.map((row) => [row.id, row]));
-  const market = await MarketData.load(tx, ids, through, today);
+  const market = await MarketData.load(
+    tx,
+    ids,
+    through,
+    today,
+    held.map((row) => row.amountCurrency),
+  );
 
-  const keyOf = (row: (typeof figures)[number] | Position) => `${row.accountId}/${placeKey(row)}`;
+  const keyOf = (row: PlacedFigures | Position) => `${row.accountId}/${placeKey(row)}`;
   const positionsOf = Map.groupBy(held, keyOf);
   const figuresOf = new Map(figures.map((row) => [keyOf(row), row]));
   const groupKeys = new Set([...figures, ...held].flatMap((row) => row.groupKey ?? []));
@@ -197,7 +230,7 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency, sc
       const holding = { instrumentId, quantity, amount, amountCurrency };
       return {
         symbol: instrument.symbol,
-        value: market.value(holding, takenAt, through)?.[currency] ?? null,
+        value: market.value(holding, takenAt, through, currency) ?? null,
         // 和估值一样换算到价格那一刻，拆股前后都满足数量 × 单价 = 金额。
         quantity:
           quantity && quote
@@ -229,7 +262,7 @@ export async function getHoldings(tx: Transaction, currency: DisplayCurrency, sc
     gain: sum.gain,
   });
 
-  const oneDollar = market.convert(new Decimal(1), "USD", through)?.[currency];
+  const oneDollar = market.convert({ amount: new Decimal(1), currency: "USD" }, through, currency);
   /** 没有价格的不算。DeFi 仓位看每一种代币，因为存款和借款可能刚好抵消。 */
   const isDust = (legs: readonly Leg[]) =>
     oneDollar !== undefined &&

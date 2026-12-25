@@ -2,6 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { addDays, startOfDay, toDay } from "../calendar";
 import { instruments } from "../db/schema";
+import { Ratio } from "../decimal";
 import { BENCHMARKS } from "../prices/benchmarks";
 import { MarketData } from "./market-data";
 
@@ -21,9 +22,7 @@ export async function getBenchmarks(
     .from(instruments)
     .where(and(eq(instruments.kind, "index"), inArray(instruments.symbol, symbols)));
   const ids = new Map(rows.map(({ symbol, id }) => [symbol, id]));
-  const market = await MarketData.load(tx, [...ids.values()], from, toDay(new Date()), {
-    withRates: false,
-  });
+  const market = await MarketData.load(tx, [...ids.values()], from, toDay(new Date()), null);
   const endOfFirstDay = startOfDay(addDays(from, 1));
   return BENCHMARKS.flatMap(({ symbol, name }) => {
     const id = ids.get(symbol);
@@ -31,7 +30,11 @@ export async function getBenchmarks(
     // 行情还没有取到那么早时先不显示，否则前面会是一段假的平线。
     if (id === undefined || !base || base.asOf > endOfFirstDay) return [];
     const rates = days.map((day) =>
-      market.quote(id, day)!.price.div(base.price).minus(1).toDecimalPlaces(8).toString(),
+      new Ratio(market.quote(id, day)!.price)
+        .div(base.price)
+        .minus(1)
+        .toDecimalPlaces(8)
+        .toString(),
     );
     return [{ symbol, name, rates }];
   });

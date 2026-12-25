@@ -1,14 +1,14 @@
-import { and, asc, desc, eq, lte, min, sql } from "drizzle-orm";
+import { asc, desc, isNotNull } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { toDay } from "../calendar";
-import { accounts, contributions, dailyValues } from "../db/schema";
+import { accounts, contributions } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "./calculate";
 import { MarketData } from "./market-data";
+import { accountSpan } from "./performance";
 import { listTags, type Tag } from "./tags";
 
 const ZERO = new Decimal(0);
-const decimal = (value: string) => new Decimal(value);
 const total = <T>(items: readonly T[], pick: (item: T) => Decimal) =>
   items.reduce((sum, item) => sum.plus(pick(item)), ZERO);
 
@@ -34,7 +34,13 @@ export async function listContributions(
   const tags = await listTags(tx);
   const everyone = await tx.select({ id: accounts.id }).from(accounts);
   const today = toDay(new Date());
-  const market = await MarketData.load(tx, [], rows.at(-1)?.date ?? today, today);
+  const market = await MarketData.load(
+    tx,
+    [],
+    rows.at(-1)?.date ?? today,
+    today,
+    rows.map((row) => row.currency),
+  );
   const coveredBy = ({ accountId, tagId }: ContributionRow) => {
     if (accountId !== null) return [accountId];
     if (tagId === null) return everyone.map(({ id }) => id);
@@ -42,7 +48,12 @@ export async function listContributions(
   };
   return rows.map(({ createdAt, ...row }) => ({
     ...row,
-    value: market.convert(new Decimal(row.amount), row.currency, row.date)?.[currency] ?? null,
+    value:
+      market.convert(
+        { amount: new Decimal(row.amount), currency: row.currency },
+        row.date,
+        currency,
+      ) ?? null,
     covers: coveredBy({ createdAt, ...row }),
   }));
 }
@@ -108,22 +119,29 @@ export type InvestedSummary = ReturnType<typeof summarize>;
 export async function getInvested(
   tx: Transaction,
   currency: DisplayCurrency,
-  { through, tag: selected }: { through: string; tag: Tag | undefined },
+  /** 筛选范围里的每日数据的合计，一个账户可以有几行。 */
+  totals: readonly { accountId: number; value: Decimal; netFlow: Decimal; existing: Decimal }[],
+  selected: Tag | undefined,
 ) {
-  const { accountId, value, netFlow, existing, date } = dailyValues;
-  const figures: AccountFigures[] = await tx
-    .select({
-      accountId,
-      name: accounts.name,
-      value: sql`coalesce(sum(${value}) filter (where ${date} = ${through}), 0)`.mapWith(decimal),
-      recorded: sql`sum(${netFlow} - ${existing})`.mapWith(decimal),
-      existing: sql`sum(${existing})`.mapWith(decimal),
-    })
-    .from(dailyValues)
-    .innerJoin(accounts, eq(accounts.id, accountId))
-    .where(and(eq(dailyValues.currency, currency), lte(date, through)))
-    .groupBy(accountId, accounts.id)
-    .orderBy(asc(accountId));
+  const totalsOf = Map.groupBy(totals, ({ accountId }) => accountId);
+  const names = await tx
+    .select({ id: accounts.id, name: accounts.name })
+    .from(accounts)
+    .orderBy(asc(accounts.id));
+  const figures = names.flatMap(({ id, name }): AccountFigures[] => {
+    const rows = totalsOf.get(id);
+    if (!rows) return [];
+    const existing = total(rows, (row) => row.existing);
+    return [
+      {
+        accountId: id,
+        name,
+        value: total(rows, (row) => row.value),
+        recorded: total(rows, (row) => row.netFlow).minus(existing),
+        existing,
+      },
+    ];
+  });
   const entries = await listContributions(tx, currency);
   const listed = (await listTags(tx)).filter(
     ({ id, scope }) =>
@@ -151,10 +169,10 @@ export async function getInvested(
 
 /** 每个账户从哪天起有数据。 */
 export async function loadStarts(tx: Transaction) {
+  const span = accountSpan(tx);
   const rows = await tx
-    .select({ id: dailyValues.accountId, first: min(dailyValues.date) })
-    .from(dailyValues)
-    .where(eq(dailyValues.currency, "USD"))
-    .groupBy(dailyValues.accountId);
+    .select({ id: accounts.id, first: span.first })
+    .from(accounts)
+    .innerJoinLateral(span, isNotNull(span.first));
   return new Map(rows.map(({ id, first }) => [id, first!]));
 }

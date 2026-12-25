@@ -61,7 +61,7 @@ export async function getCashFlows(
     );
   const today = toDay(new Date());
   const ids = [...new Set(rows.map((row) => row.instrumentId))];
-  const market = await MarketData.load(tx, ids, rows.at(-1)?.date ?? today, today);
+  const market = await MarketData.load(tx, ids, rows.at(-1)?.date ?? today, today, []);
 
   const recorded = rows.map((row) => {
     const { id, accountId, accountName, date, instrumentId, source, category } = row;
@@ -74,7 +74,7 @@ export async function getCashFlows(
       place: accountName,
       date,
       /** 没有价格时为空。 */
-      amount: market.value(holding, row.occurredAt ?? startOfDay(date), date)?.[currency] ?? null,
+      amount: market.value(holding, row.occurredAt ?? startOfDay(date), date, currency) ?? null,
       outgoing: quantity.isNegative(),
       source,
       category,

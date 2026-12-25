@@ -25,10 +25,14 @@ services:
     volumes:
       - db:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tickfolio"]
+      # 走 TCP 检查。首次初始化时的临时实例只监听 socket，不能算就绪。
+      test: ["CMD-SHELL", "pg_isready -U tickfolio -h 127.0.0.1"]
       interval: 5s
       timeout: 3s
       retries: 10
+      # 启动阶段每秒检查一次，应用不用多等一个 interval。
+      start_period: 30s
+      start_interval: 1s
 
 volumes:
   db:
