@@ -1,5 +1,6 @@
 import { and, between, eq, sql, sum } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
+import { addDays } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts, dailyValues } from "../db/schema";
 import { Decimal } from "../decimal";
@@ -16,12 +17,17 @@ export interface PerformancePoint {
 
 /**
  * 每日数据的第一天和最后一天。
+ * 第一天没有本来就有的资产时，账户是从零开始的，所以从前一天算起，第一笔入金才会算作投入。
  * 各账户是先后重算的，有的账户还没算到最新一天时，取大家都算到的那天，否则合计会少几个账户。
  * 最后一天金额为零的账户已经清空，之后不再有数据，不算在内。
  */
 export async function getPeriod(db: Database | Transaction, scope?: Scope) {
   const included = inScope(dailyValues.accountId, scope) ?? sql`true`;
-  const { rows } = await db.execute<{ first: string | null; through: string }>(sql`
+  const { rows } = await db.execute<{
+    first: string | null;
+    through: string;
+    from_zero: boolean;
+  }>(sql`
     with last_days as (
       select account_id, min(date) as first, max(date) as last
       from daily_values where currency = 'USD' and ${included} group by account_id
@@ -33,11 +39,16 @@ export async function getPeriod(db: Database | Transaction, scope?: Scope) {
           and daily_values.account_id = last_days.account_id
       )),
       greatest(max(last), (select max(computed_through) from accounts where ${inScope(accounts.id, scope) ?? sql`true`}))
-    )::text as through
+    )::text as through,
+    not exists (
+      select from daily_values
+      where currency = 'USD' and existing <> 0 and ${included}
+        and date = (select min(first) from last_days)
+    ) as from_zero
     from last_days
   `);
-  const { first, through } = rows[0]!;
-  return first ? { first, through } : undefined;
+  const { first, through, from_zero: fromZero } = rows[0]!;
+  return first ? { first: fromZero ? addDays(first, -1) : first, through } : undefined;
 }
 
 /**

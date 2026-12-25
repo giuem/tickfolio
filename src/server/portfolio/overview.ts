@@ -1,8 +1,8 @@
-import { min } from "drizzle-orm";
+import { and, eq, max, min, ne } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts, backfills, snapshots } from "../db/schema";
+import { accounts, backfills, dailyValues } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { PositionProvider } from "../providers/types";
 import type { DisplayCurrency } from "./calculate";
@@ -21,16 +21,27 @@ export interface OverviewQuery {
   tag?: number;
 }
 
-/** 只有一部分账户补了历史时，从哪天起所有账户都有数据。没有补过历史时为空。 */
+/**
+ * 只有一部分账户补了历史时，从哪天起所有账户都有数据。没有补过历史时为空。
+ * 第一天没有本来就有的资产的账户，是从零开始的，再早也没有数据可缺。
+ */
 async function completeSince(tx: Transaction, scope: Scope) {
   if ((await tx.$count(backfills)) === 0) return null;
-  const starts = await tx
-    .select({ first: min(snapshots.takenAt) })
-    .from(snapshots)
-    .where(inScope(snapshots.accountId, scope))
-    .groupBy(snapshots.accountId);
-  const days = starts.flatMap(({ first }) => (first ? [toDay(first)] : []));
-  return days.toSorted().at(-1) ?? null;
+  const starts = tx
+    .select({ accountId: dailyValues.accountId, first: min(dailyValues.date).as("first") })
+    .from(dailyValues)
+    .where(and(eq(dailyValues.currency, "USD"), inScope(dailyValues.accountId, scope)))
+    .groupBy(dailyValues.accountId)
+    .as("starts");
+  const [latest] = await tx
+    .select({ first: max(starts.first) })
+    .from(starts)
+    .innerJoin(
+      dailyValues,
+      and(eq(dailyValues.accountId, starts.accountId), eq(dailyValues.date, starts.first)),
+    )
+    .where(and(eq(dailyValues.currency, "USD"), ne(dailyValues.existing, "0")));
+  return latest?.first ?? null;
 }
 
 export function getOverview(

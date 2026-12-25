@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { expect, test } from "vite-plus/test";
 import { addDays, eachDay } from "../calendar";
-import { cashFlows, fxRates, instruments, splits } from "../db/schema";
+import { backfills, cashFlows, fxRates, instruments, splits } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { InstrumentRef, ProviderPosition } from "../providers/types";
 import { DISPLAY_CURRENCIES, type DisplayCurrency } from "./calculate";
@@ -441,4 +441,51 @@ test("没有数据时返回空列表", async () => {
   await account.recompute();
   expect(await load()).toMatchObject({ state: "empty", connected: true });
   expect((await read(portfolio)).assets).toMatchObject([{ note: { kind: "missing" } }]);
+});
+
+test("从零开始的账户，第一笔入金算投入，不算期初，之前的数据也不算缺", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const { db, deps, connect } = portfolio;
+  const older = await connect("长桥", "recorded");
+  const newer = await connect("IBKR", "recorded");
+  await db.insert(backfills).values({ accountId: older.id, since: "2026-12-01" });
+  // 入金 1000，当天换汇少了 2。
+  await older.record(at("2026-12-07", "10:00"), usd, "1000");
+  await older.hold(at("2026-12-07"), [holding(usd, "998")]);
+  await newer.record(at("2026-12-09", "10:00"), usd, "500");
+  await newer.hold(at("2026-12-09"), [holding(usd, "500")]);
+  await newer.hold(at("2026-12-10"), [holding(usd, "510")]);
+  await older.recompute();
+  await newer.recompute();
+  const load = async () => {
+    const query = { currency: "USD", range: "all" } as const;
+    const overview = present(await getOverview(db, deps.findProvider, query), { hidden: false });
+    if (overview.state !== "ready") throw new Error("没有数据");
+    return overview;
+  };
+  const { performance, invested, total } = await load();
+  expect(performance).toMatchObject({
+    opening: "0",
+    netFlow: "1500",
+    existing: "0",
+    gain: "8",
+    closing: "1508",
+    incompleteBefore: null,
+  });
+  expect(performance.points.slice(0, 2)).toMatchObject([
+    { date: "2026-12-06", value: "0", principal: "0" },
+    { date: "2026-12-07", value: "998", principal: "1000", gain: "-2" },
+  ]);
+  expect(invested).toMatchObject({ invested: "1500", existing: "0", gain: "8", uncovered: [] });
+  expect(total.gain).toBe("8");
+
+  // 接入时已经有资产的账户，以前的数据确实缺了。
+  const wallet = await connect("钱包");
+  await wallet.hold(at("2026-12-10"), [holding(usd, "100")]);
+  await wallet.recompute();
+  expect((await load()).performance).toMatchObject({
+    opening: "0",
+    existing: "100",
+    incompleteBefore: "2026-12-10",
+  });
 });

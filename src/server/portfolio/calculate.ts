@@ -127,10 +127,12 @@ export function calculateDays<Holding extends Place>(input: CalculationInput<Hol
     let existing = input.platformFlows?.existing.get(day) ?? ZERO;
     let external = add(transferred, existing);
     const corrected = input.categories.get(day);
-    if (isFirst) {
+    const amount = subtract(moved, external);
+    // 第一天的资产比当天入金还少，说明账户是从零开始的，少的是当天的费用和亏损。
+    const isNew = isFirst && !corrected && amount.USD.isNegative() && !moved.USD.isNegative();
+    if (isFirst && !isNew) {
       // 接入时的持仓是本来就有的。同一天平台记录的入金已经包含在里面，不重复计算。
       const category = corrected === "transfer" ? "transfer" : "existing";
-      const amount = subtract(moved, external);
       derived.push({ day, source: "initial", category, amount });
       if (category === "existing") existing = add(existing, amount);
       external = moved;
