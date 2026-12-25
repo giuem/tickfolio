@@ -5,6 +5,8 @@ import type { Database } from "../db/client";
 import { accounts, backfills, dailyValues } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { PositionProvider } from "../providers/types";
+import { getAllocation } from "./allocation";
+import { getAttribution } from "./attribution";
 import { getBenchmarks } from "./benchmarks";
 import type { DisplayCurrency } from "./calculate";
 import { getFreshness } from "./freshness";
@@ -102,7 +104,17 @@ export function getOverview(
       },
       monthly: await getMonthly(tx, currency, through, scope),
       groups: { category: groups.category.map(toShare), account: groups.account.map(toShare) },
+      /** 走势图那段时间里，各类别和各平台的占比怎么变化。 */
+      allocation: await getAllocation(
+        tx,
+        currency,
+        performance.points.map(({ date }) => date),
+        groups,
+        scope,
+      ),
       movers,
+      /** 走势图那段时间的收益来自哪些资产。 */
+      attribution: await getAttribution(tx, currency, { from: performance.from, through }, scope),
       freshness,
     };
   });

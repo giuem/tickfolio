@@ -2,7 +2,7 @@ import type { instruments } from "../db/schema";
 
 /** 与美元等价的代币，按现金展示。 */
 const STABLECOINS = new Set(
-  "USDT USDC DAI USDS USDE FDUSD TUSD PYUSD BUSD USDP GUSD USDD RLUSD USD1".split(" "),
+  "USDT USDC DAI USDS USDE FDUSD TUSD PYUSD BUSD USDP GUSD USDD RLUSD USD1 USDGO".split(" "),
 );
 
 const stockCategories = { US: "美股", HK: "港股", CN: "A 股" } as const;

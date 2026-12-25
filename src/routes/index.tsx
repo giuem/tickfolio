@@ -19,6 +19,7 @@ import { Percent } from "~/ui/percent";
 import { RateChart } from "~/ui/rate-chart";
 import { Segmented } from "~/ui/segmented";
 import { ShareBar } from "~/ui/share-bar";
+import { ShareHistory } from "~/ui/share-history";
 import { ShareLegend } from "~/ui/share-legend";
 import { TagLabel } from "~/ui/tag-label";
 import { toneClass } from "~/ui/tone";
@@ -61,13 +62,13 @@ const ranges = [
 ] as const;
 
 /** “3 月收益”会被当成三月份的，所以写成“近 3 个月”。 */
-const gainTitles: Record<Range, string> = {
-  "1w": "近 1 周收益",
-  "1m": "近 1 个月收益",
-  "3m": "近 3 个月收益",
-  ytd: "今年收益",
-  "1y": "近 1 年收益",
-  all: "累计收益",
+const rangeNames: Record<Range, string> = {
+  "1w": "近 1 周",
+  "1m": "近 1 个月",
+  "3m": "近 3 个月",
+  ytd: "今年",
+  "1y": "近 1 年",
+  all: "全部时间",
 };
 
 /** 业绩图上默认和谁比较，其余的点图例显示。 */
@@ -152,8 +153,8 @@ function Content(props: { overview: Overview; now: string }) {
       <Trend performance={performance()} />
       <Monthly monthly={props.overview.monthly} />
       <div class="mt-8 grid gap-8 sm:grid-cols-2">
-        <Distribution groups={props.overview.groups} />
-        <Movers movers={props.overview.movers} />
+        <Distribution groups={props.overview.groups} allocation={props.overview.allocation} />
+        <Gains movers={props.overview.movers} attribution={props.overview.attribution} />
       </div>
       <Show when={props.overview.invested.tags.length > 0}>
         <TagReturns tags={props.overview.invested.tags} />
@@ -353,12 +354,17 @@ function Figure(props: { label: string; children: JSX.Element }) {
   );
 }
 
+/** 选中的时间范围。点击后立刻切换，不等新数据。 */
+function useRange() {
+  const search = useRouterState({ select: (state) => state.location.search });
+  const range = () => rangeSchema.catch(DEFAULT_RANGE).parse(search().range);
+  return { search, range };
+}
+
 /** 时间范围，以及跟着它变化的收益和走势图。图可以切换成资产与本金，或者业绩。 */
 function Trend(props: { performance: Overview["performance"] }) {
   const navigate = useNavigate();
-  // 点击后立刻切换选中项，不等新数据。
-  const search = useRouterState({ select: (state) => state.location.search });
-  const range = () => rangeSchema.catch(DEFAULT_RANGE).parse(search().range);
+  const { search, range } = useRange();
   const label = () => ranges.find((option) => option.value === range())!.label;
   const view = () => viewSchema.catch("value").parse(search().view);
   const change = (next: { range?: Range; view?: View }) =>
@@ -384,7 +390,10 @@ function Trend(props: { performance: Overview["performance"] }) {
           stretch
         />
       </div>
-      <Figures performance={props.performance} title={gainTitles[range()]} />
+      <Figures
+        performance={props.performance}
+        title={range() === "all" ? "累计收益" : `${rangeNames[range()]}收益`}
+      />
       <div>
         <Show
           when={view() === "returns"}
@@ -439,52 +448,143 @@ const dimensions = [
   { value: "account", label: "平台" },
 ] as const;
 
-function Distribution(props: { groups: Overview["groups"] }) {
+const moments = [
+  { value: "now", label: "现在" },
+  { value: "history", label: "历史" },
+] as const;
+
+/** 现在的分布，或者所选时间范围里占比的变化。 */
+function Distribution(props: { groups: Overview["groups"]; allocation: Overview["allocation"] }) {
+  const [moment, setMoment] = createSignal<"now" | "history">("now");
   const [dimension, setDimension] = createSignal<keyof Overview["groups"]>("category");
+  const { range } = useRange();
   const items = () => props.groups[dimension()];
+  const dimensionName = () => dimensions.find(({ value }) => value === dimension())!.label;
   return (
     <section>
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="text-title font-semibold">资产分布</h2>
-        <Segmented
-          label="分布维度"
-          options={dimensions}
-          value={dimension()}
-          onChange={setDimension}
-        />
+        <div class="flex gap-2">
+          <Segmented label="时间" options={moments} value={moment()} onChange={setMoment} />
+          <Segmented
+            label="分布维度"
+            options={dimensions}
+            value={dimension()}
+            onChange={setDimension}
+          />
+        </div>
       </div>
-      <div class="mt-4 mb-3">
-        <ShareBar items={items()} />
+      <Show
+        when={moment() === "history"}
+        fallback={
+          <>
+            <div class="mt-4 mb-3">
+              <ShareBar items={items()} />
+            </div>
+            <ShareLegend items={items()} />
+          </>
+        }
+      >
+        <div class="mt-4">
+          <ShareHistory
+            days={props.allocation.days}
+            series={props.allocation[dimension()]}
+            label={`${rangeNames[range()]}${dimensionName()}占比变化`}
+          />
+        </div>
+      </Show>
+    </section>
+  );
+}
+
+/** 收益来自哪些资产，可以看今天的，或者所选时间范围的。 */
+function Gains(props: { movers: Overview["movers"]; attribution: Overview["attribution"] }) {
+  const [period, setPeriod] = createSignal<"today" | "range">("today");
+  const { range } = useRange();
+  const periods = () =>
+    [
+      { value: "today", label: "今日" },
+      { value: "range", label: rangeNames[range()] },
+    ] as const;
+  return (
+    <section>
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="text-title font-semibold">收益贡献</h2>
+        <Segmented label="时间" options={periods()} value={period()} onChange={setPeriod} />
       </div>
-      <ShareLegend items={items()} />
+      <Show when={period() === "range"} fallback={<Movers movers={props.movers} />}>
+        <Attribution attribution={props.attribution} />
+      </Show>
     </section>
   );
 }
 
 function Movers(props: { movers: Overview["movers"] }) {
   return (
-    <section>
-      <h2 class="flex min-h-7.75 items-center text-title font-semibold">今日涨跌</h2>
-      <Show
-        when={props.movers.length > 0}
-        fallback={<p class="mt-3 text-muted">今天还没有涨跌。</p>}
-      >
-        <ul class="mt-3">
-          <For each={props.movers} keyed={false}>
-            {(mover) => (
-              <li class="grid grid-cols-[1fr_auto_64px] gap-3 border-b border-line py-1.75 last:border-0">
-                <span>{mover().name}</span>
-                <Money value={mover().dayGain} signed colored />
-                <span class="text-right">
-                  <Show when={mover().dayRate}>
-                    {(rate) => <Percent value={rate()} signed colored />}
-                  </Show>
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-    </section>
+    <Show when={props.movers.length > 0} fallback={<p class="mt-3 text-muted">今天还没有涨跌。</p>}>
+      <ul class="mt-3">
+        <For each={props.movers} keyed={false}>
+          {(mover) => (
+            <li class="grid grid-cols-[1fr_auto_64px] gap-3 border-b border-line py-1.75 last:border-0">
+              <span>{mover().name}</span>
+              <Money value={mover().dayGain} signed colored />
+              <span class="text-right">
+                <Show when={mover().dayRate}>
+                  {(rate) => <Percent value={rate()} signed colored />}
+                </Show>
+              </span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
+/** 赚得最多和亏得最多的资产。加上最后两行，合计就是卡片里的收益。 */
+function Attribution(props: { attribution: Overview["attribution"] }) {
+  const items = () => [...props.attribution.gainers, ...props.attribution.losers.toReversed()];
+  const largest = () => Math.max(...items().map(({ gain }) => Math.abs(Number(gain))));
+  return (
+    <Show when={items().length > 0} fallback={<p class="mt-3 text-muted">这段时间还没有涨跌。</p>}>
+      <ul class="mt-3">
+        <For each={items()} keyed={false}>
+          {(item) => (
+            <li class="grid grid-cols-[1fr_auto_64px] items-center gap-3 border-b border-line py-1.75">
+              <span>{item().name}</span>
+              <Money value={item().gain} signed colored />
+              <span aria-hidden="true" class="h-2 overflow-hidden rounded-xs bg-subtle">
+                <span
+                  class={[
+                    "block h-full min-w-0.5 rounded-xs",
+                    directionOf(item().gain, 8) === "loss" ? "bg-loss" : "bg-gain",
+                  ]}
+                  style={{ width: `${(Math.abs(Number(item().gain)) / largest()) * 100}%` }}
+                />
+              </span>
+            </li>
+          )}
+        </For>
+        <Show when={props.attribution.others.count > 0}>
+          <Remainder
+            label={`其余 ${props.attribution.others.count} 项`}
+            gain={props.attribution.others.gain}
+          />
+        </Show>
+        <Show when={directionOf(props.attribution.unassigned, 0) !== "flat"}>
+          <Remainder label="分红、利息和手续费" gain={props.attribution.unassigned} />
+        </Show>
+      </ul>
+    </Show>
+  );
+}
+
+function Remainder(props: { label: string; gain: string }) {
+  return (
+    <li class="grid grid-cols-[1fr_auto_64px] gap-3 border-b border-line py-1.75 text-muted last:border-0">
+      <span>{props.label}</span>
+      <Money value={props.gain} signed />
+      <span />
+    </li>
   );
 }

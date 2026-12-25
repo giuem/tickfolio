@@ -65,7 +65,14 @@ export class MarketData {
     private readonly splits: Map<number, Split[]>,
   ) {}
 
-  static async load(tx: Transaction, ids: number[], from: string, today: string) {
+  /** 汇率有几十种货币，每天都有。只看价格、不换算时用 withRates: false 省掉。 */
+  static async load(
+    tx: Transaction,
+    ids: number[],
+    from: string,
+    today: string,
+    { withRates = true } = {},
+  ) {
     const held = ids.length > 0 ? ids : [-1];
     // from 当天可能没有价格，所以从它之前最近的一条开始取。
     const priceStart = sql`coalesce((
@@ -91,11 +98,13 @@ export class MarketData {
         ),
       )
       .orderBy(asc(prices.date));
-    const rateRows = await tx
-      .select()
-      .from(fxRates)
-      .where(sql`${fxRates.date} >= ${rateStart}`)
-      .orderBy(asc(fxRates.date));
+    const rateRows = withRates
+      ? await tx
+          .select()
+          .from(fxRates)
+          .where(sql`${fxRates.date} >= ${rateStart}`)
+          .orderBy(asc(fxRates.date))
+      : [];
     const splitRows = await tx
       .select()
       .from(splits)

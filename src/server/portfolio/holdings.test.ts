@@ -137,6 +137,16 @@ test("总览、持仓和各分组的合计完全一致", async () => {
       expect(overview.performance.closing.toString()).toBe(all.closing);
       const { opening, netFlow, existing, gain } = overview.performance;
       expect(Decimal.sum(opening, netFlow, existing, gain).toString()).toBe(all.closing);
+      const { gainers, losers, others, unassigned } = overview.attribution;
+      const listed = [...gainers, ...losers].map((item) => item.gain);
+      expect(Decimal.sum(...listed, others.gain, unassigned).toString()).toBe(gain.toString());
+      for (const field of ["category", "account"] as const) {
+        for (const [index, { label, share }] of groups[field].entries()) {
+          const series = overview.allocation[field][index]!;
+          expect(series.label).toBe(label);
+          expect(Number(series.shares.at(-1))).toBeCloseTo(Number(share), 3);
+        }
+      }
       const { invested } = overview;
       expect(Decimal.sum(invested.invested, invested.existing, invested.gain).toString()).toBe(
         all.closing,

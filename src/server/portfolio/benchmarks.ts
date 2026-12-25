@@ -21,7 +21,9 @@ export async function getBenchmarks(
     .from(instruments)
     .where(and(eq(instruments.kind, "index"), inArray(instruments.symbol, symbols)));
   const ids = new Map(rows.map(({ symbol, id }) => [symbol, id]));
-  const market = await MarketData.load(tx, [...ids.values()], from, toDay(new Date()));
+  const market = await MarketData.load(tx, [...ids.values()], from, toDay(new Date()), {
+    withRates: false,
+  });
   const endOfFirstDay = startOfDay(addDays(from, 1));
   return BENCHMARKS.flatMap(({ symbol, name }) => {
     const id = ids.get(symbol);

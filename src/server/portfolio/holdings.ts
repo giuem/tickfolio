@@ -97,7 +97,7 @@ function loadPositions(tx: Transaction, day: string, scope: Scope) {
 type Position = Awaited<ReturnType<typeof loadPositions>>[number];
 
 /** DeFi 仓位的名称，包括已经退出的。改过名的用最近的。 */
-async function loadGroupNames(tx: Transaction, ids: number[], keys: string[]) {
+export async function loadGroupNames(tx: Transaction, ids: number[], keys: string[]) {
   const rows = await tx
     .selectDistinctOn([positions.groupKey], { key: positions.groupKey, name: positions.groupName })
     .from(positions)

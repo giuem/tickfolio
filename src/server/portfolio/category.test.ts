@@ -11,6 +11,7 @@ test.each([
   ["fund", "CUSTOM", "1", "基金"],
   ["crypto", "", "BTC", "加密货币"],
   ["crypto", "", "USDT", "现金"],
+  ["crypto", "", "USDGO", "现金"],
   ["crypto", "base", "USDC", "现金"],
   ["cash", "", "HKD", "现金"],
   ["option", "US", "AAPL 270115C00300000", "期权"],

@@ -14,6 +14,7 @@ import { RateChart } from "~/ui/rate-chart";
 import { Segmented } from "~/ui/segmented";
 import { Select } from "~/ui/select";
 import { ShareBar } from "~/ui/share-bar";
+import { ShareHistory } from "~/ui/share-history";
 import { ShareLegend } from "~/ui/share-legend";
 import { type Column, Table } from "~/ui/table";
 import { TextField } from "~/ui/text-field";
@@ -358,6 +359,23 @@ function Showcase() {
           <ShareBar items={shareItems()} />
           <div class="mt-3">
             <ShareLegend items={shareItems()} />
+          </div>
+          <div class="mt-6">
+            <ShareHistory
+              days={points().map(({ date }) => date)}
+              series={[
+                {
+                  label: "美股",
+                  shares: points().map((_, index) => (0.7 - index / 1500).toFixed(4)),
+                },
+                {
+                  label: "现金",
+                  shares: points().map((_, index) => (0.35 + index / 1500).toFixed(4)),
+                },
+                { label: "期权", shares: points().map(() => "-0.05") },
+              ]}
+              label="类别占比变化"
+            />
           </div>
         </div>
       </Section>
