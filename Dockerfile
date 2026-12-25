@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-FROM ghcr.io/voidzero-dev/vite-plus:1.11.1 AS build
+# 产物是纯 JS，和 CPU 架构无关，所以只在构建机的架构上编译一次，不需要 QEMU。
+FROM --platform=$BUILDPLATFORM ghcr.io/voidzero-dev/vite-plus:1.11.1 AS build
 WORKDIR /app
 COPY --chown=vp:vp package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version ./
 RUN vp install --frozen-lockfile
