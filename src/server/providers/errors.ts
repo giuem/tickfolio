@@ -19,6 +19,9 @@ export class TemporaryError extends Error {
   readonly kind = "temporary";
 }
 
+/** 行情源明确回答没有这个资产的行情，不是故障。以后可能会有，所以仍持有的照常重试。 */
+export class NoQuotesError extends TemporaryError {}
+
 export type ProviderError = CredentialsError | RateLimitedError | TemporaryError;
 
 /** 没有归类的错误按临时故障处理。原始信息可能带有凭证，所以只记日志，不展示。 */

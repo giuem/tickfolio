@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { addDays, startOfDay, toDay } from "../calendar";
 import { decimalString } from "../decimal";
-import { TemporaryError } from "../providers/errors";
+import { NoQuotesError } from "../providers/errors";
 import { parseResponse, requestJson } from "../providers/http";
 import { fromDailyBars } from "./sessions";
 import type { Instrument, PriceHistory, PriceSource } from "./types";
@@ -29,7 +29,7 @@ const coinSource = (id: string, loadBars: LoadBars): PriceSource => ({
   async load(ctx, instrument, from) {
     if (instrument.symbol === "USDT") return tetherItself(from, ctx.now);
     const bars = await loadBars(ctx, instrument, from);
-    if (bars.length === 0) throw new TemporaryError(`${id} 没有 ${instrument.symbol} 的行情。`);
+    if (bars.length === 0) throw new NoQuotesError(`${id} 没有 ${instrument.symbol} 的行情。`);
     return { currency: "USDT", ...fromDailyBars(bars, ctx.now) };
   },
 });

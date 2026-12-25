@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { expect, test, vi } from "vite-plus/test";
+import { saveManualEntry } from "../accounts/manual";
 import { writeSnapshot } from "../accounts/snapshots";
 import { addDays, eachDay } from "../calendar";
 import type { Database } from "../db/client";
@@ -203,6 +204,64 @@ test("补录一个后来已经清仓的资产，历史价格也会取到，失�
   await makeDue();
   expect(await refresh({ [YAHOO]: yahooReply([1530]) })).toBe(BEGINNING);
   expect(Object.keys(await readCloses(db))).toEqual(["2026-12-23"]);
+});
+
+const NOT_FOUND = {
+  [YAHOO]: {
+    status: 404,
+    body: { chart: { result: null, error: { code: "Not Found", description: "No data found" } } },
+  },
+  [EASTMONEY]: { data: null },
+};
+
+test("已经清仓、每个源都没有行情的资产不再重试，补录更早的持仓后再试一次", async () => {
+  const { db, hold, makeDue } = await setup();
+  const requests = async () => {
+    await makeDue();
+    const replayed = replay(NOT_FOUND);
+    const result = await refreshDuePrices({ db, fetch: replayed.fetch });
+    return { count: replayed.requests.length, problems: result.problems };
+  };
+  // 清仓前取过一次，失败记录要一起清掉。
+  await requests();
+  await hold(new Date("2026-12-23T04:00:00Z"), []);
+  expect(await requests()).toEqual({ count: 2, problems: [] });
+  expect((await db.select().from(instruments))[0]).toMatchObject({
+    pricesSince: "2026-12-08",
+    priceError: null,
+    priceFailedSince: null,
+  });
+  expect(await requests()).toEqual({ count: 0, problems: [] });
+
+  const [account] = await db.select().from(accounts);
+  await saveManualEntry({ db, findProvider: () => manual }, account!.id, {
+    instrument: maotai,
+    day: "2026-06-15",
+    holding: { quantity: new Decimal(5) },
+  });
+  expect(await requests()).toEqual({ count: 2, problems: [] });
+});
+
+test("仍然持有的资产没有行情时照常重试，并说明原因", async () => {
+  const { db, refresh } = await setup();
+  await refresh(NOT_FOUND);
+  expect((await db.select().from(instruments))[0]).toMatchObject({
+    pricesSince: null,
+    nextPriceAt: new Date(NOW.getTime() + 5 * 60_000),
+    priceError: "Yahoo 没有 600519 的行情。东方财富没有 600519 的行情。",
+    priceFailedSince: NOW,
+  });
+});
+
+test("已经清仓的资产，只要有一个源是故障就接着重试", async () => {
+  const { db, hold, refresh } = await setup();
+  await hold(new Date("2026-12-23T04:00:00Z"), []);
+  await refresh({ ...NOT_FOUND, [EASTMONEY]: { status: 503, body: "" } });
+  expect((await db.select().from(instruments))[0]).toMatchObject({
+    pricesSince: null,
+    nextPriceAt: new Date(NOW.getTime() + 5 * 60_000),
+    priceFailedSince: NOW,
+  });
 });
 
 test("手动填的价格不被覆盖", async () => {

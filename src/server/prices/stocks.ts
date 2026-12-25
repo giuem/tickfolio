@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { addDays, startOfDay } from "../calendar";
 import { Decimal, decimalString } from "../decimal";
-import { TemporaryError } from "../providers/errors";
+import { NoQuotesError } from "../providers/errors";
 import { parseResponse, requestJson } from "../providers/http";
 import { fromSessionBars, isMarket, sessionDate, type Market } from "./sessions";
 import type { Instrument, PriceSource } from "./types";
@@ -46,6 +46,11 @@ const yahooChart = z.object({
   }),
 });
 
+/** 代码不存在，或者退市后行情已经删除。 */
+const yahooNotFound = z.object({
+  chart: z.object({ result: z.null(), error: z.object({ code: z.literal("Not Found") }) }),
+});
+
 function yahooSymbol({ market, symbol }: Instrument) {
   switch (market as Market) {
     case "US":
@@ -76,6 +81,9 @@ export const yahoo: PriceSource = {
       events: "split",
     }).toString();
     const { body } = await requestJson(ctx, url, { headers });
+    if (yahooNotFound.safeParse(body).success) {
+      throw new NoQuotesError(`Yahoo 没有 ${instrument.symbol} 的行情。`);
+    }
     const result = parseResponse(yahooChart, body, "Yahoo 行情").chart.result[0]!;
     const splits = Object.values(result.events.splits).map(({ date, numerator, denominator }) => ({
       effectiveAt: date,
@@ -155,6 +163,6 @@ export const eastmoney: PriceSource = {
       });
       return { currency: currencies[market], ...fromSessionBars(market, bars, ctx.now) };
     }
-    throw new TemporaryError(`东方财富没有 ${instrument.symbol} 的行情。`);
+    throw new NoQuotesError(`东方财富没有 ${instrument.symbol} 的行情。`);
   },
 };

@@ -14,7 +14,7 @@ import {
 } from "../db/schema";
 import { describeError, type RunResult } from "../jobs/runs";
 import { lockAllAccounts, markPriceChange, markStale } from "../portfolio/stale";
-import { TemporaryError } from "../providers/errors";
+import { NoQuotesError, TemporaryError } from "../providers/errors";
 import { fxSourceGroups } from "./fx";
 import { PLATFORM } from "./platform";
 import { isMarket, nextCryptoCheck, nextFundCheck, nextStockCheck } from "./sessions";
@@ -185,6 +185,28 @@ async function fillGaps(
   }
 }
 
+/** 每个源都明确回答没有行情，没有一个是因为故障。 */
+const hasNoQuotes = (error: unknown) =>
+  error instanceof AggregateError && error.errors.every((cause) => cause instanceof NoQuotesError);
+
+/**
+ * 已经清仓的资产不再找行情，历史价格用平台报价。返回 false 表示它还在持有。
+ * 记成已经取过，补录更早的持仓后会再试一次。
+ */
+async function giveUp(db: Database, instrumentId: number, from: string) {
+  const rows = await db
+    .update(instruments)
+    .set({
+      pricesSince: sql`coalesce(${instruments.pricesSince}, ${from}::date)`,
+      nextPriceAt: null,
+      priceError: null,
+      priceFailedSince: null,
+    })
+    .where(and(eq(instruments.id, instrumentId), sql`${instruments.id} not in ${heldInstruments}`))
+    .returning({ id: instruments.id });
+  return rows.length > 0;
+}
+
 /** 更新一个资产的价格。所有源都失败时沿用旧价格，稍后再试，并返回原因。 */
 async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   const now = new Date();
@@ -196,7 +218,7 @@ async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   try {
     const { source, result } = await firstSuccess(sourcesFor(instrument), async (candidate) => {
       const history = await candidate.load(ctx, instrument, from);
-      if (!history.latest) throw new TemporaryError(`${candidate.id} 没有返回价格。`);
+      if (!history.latest) throw new NoQuotesError(`${candidate.id} 没有返回价格。`);
       return history;
     });
     await saveHistory(db, instrument.id, source, result);
@@ -215,6 +237,7 @@ async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   } catch (error) {
     // 应用正在停止，不是行情源的问题。
     deps.signal?.throwIfAborted();
+    if (hasNoQuotes(error) && (await giveUp(db, instrument.id, from))) return undefined;
     const message = describeError(error);
     console.error(`${instrument.symbol} 的价格更新失败，沿用旧价格`, error);
     await db
@@ -229,7 +252,7 @@ async function refreshInstrument(deps: PriceDeps, instrument: InstrumentRow) {
   }
 }
 
-/** 需要更新价格的资产。已经清仓的不再更新，但至少要取到一次历史价格。 */
+/** 需要更新价格的资产。已经清仓的不再更新，但至少要取到一次历史价格，或者确认没有行情。 */
 const isWanted = or(sql`${instruments.id} in ${heldInstruments}`, isNull(instruments.pricesSince));
 
 /** 有行情源、需要更新价格的全部资产，不论到没到时间。 */
