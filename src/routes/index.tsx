@@ -1,5 +1,6 @@
 import { Link, createFileRoute, useNavigate, useRouterState } from "@tanstack/solid-router";
 import { createServerFn } from "@tanstack/solid-start";
+import type { JSX } from "@solidjs/web";
 import { For, Show, createSignal } from "solid-js";
 import { z } from "zod";
 import { getDb } from "~/server/db/client";
@@ -11,7 +12,6 @@ import { getProvider } from "~/server/providers/registry";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { DisplayScope } from "~/ui/display";
 import { EmptyPage } from "~/ui/empty-page";
-import { Equation } from "~/ui/equation";
 import { directionOf, formatDate, formatMoment } from "~/ui/format";
 import { Money } from "~/ui/money";
 import { MonthChart } from "~/ui/month-chart";
@@ -59,6 +59,16 @@ const ranges = [
   { value: "1y", label: "1 年" },
   { value: "all", label: "全部" },
 ] as const;
+
+/** “3 月收益”会被当成三月份的，所以写成“近 3 个月”。 */
+const gainTitles: Record<Range, string> = {
+  "1w": "近 1 周收益",
+  "1m": "近 1 个月收益",
+  "3m": "近 3 个月收益",
+  ytd: "今年收益",
+  "1y": "近 1 年收益",
+  all: "累计收益",
+};
 
 /** 业绩图上默认和谁比较，其余的点图例显示。 */
 const DEFAULT_LINES: readonly string[] = ["SPX", "IXIC"];
@@ -139,23 +149,6 @@ function Content(props: { overview: Overview; now: string }) {
           now={props.now}
         />
       </div>
-      <Equation
-        terms={[
-          { label: "期初资产", value: performance().opening },
-          { label: "净投入", value: performance().netFlow },
-          // 接入新账户时，里面已有的资产不是新投入的钱。
-          ...(directionOf(performance().existing, 0) === "flat"
-            ? []
-            : [{ label: "新接入的资产", value: performance().existing }]),
-          {
-            label: "收益",
-            value: performance().gain,
-            colored: true,
-          },
-        ]}
-        result={{ label: "当前资产", value: performance().closing }}
-      />
-      <Rates performance={performance()} />
       <Trend performance={performance()} />
       <Monthly monthly={props.overview.monthly} />
       <div class="mt-8 grid gap-8 sm:grid-cols-2">
@@ -199,13 +192,6 @@ function Invested(props: { invested: Overview["invested"] }) {
           ，接入时已有 <Money value={props.invested.existing} />
         </Show>
         ，总收益 <Money value={props.invested.gain} signed colored />
-        <Show when={props.invested.rate}>
-          {(rate) => (
-            <>
-              （<Percent value={rate()} signed colored />）
-            </>
-          )}
-        </Show>
       </p>
       <Show when={props.invested.uncovered.length > 0}>
         <p class="text-caption text-muted">
@@ -240,7 +226,8 @@ const tagColumns: Column<TagReturn>[] = [
     cell: (row) => <Money value={row().gain} signed colored />,
   },
   {
-    header: "收益率",
+    // 和卡片里按平均本金算的收益率不同，所以不叫收益率。
+    header: "占投入",
     numeric: true,
     cell: (row) => (
       <Show when={row().rate} fallback={<span class="text-muted">—</span>}>
@@ -328,52 +315,59 @@ function Freshness(props: {
   );
 }
 
-/** 所选时间范围的几种收益率。它们可能相差很多，所以说明各自的算法。 */
-function Rates(props: { performance: Overview["performance"] }) {
-  const items = () => [
+/** 所选时间范围的收益和几种收益率。title 是第一格的名称，例如“今年收益”。 */
+function Figures(props: { performance: Overview["performance"]; title: string }) {
+  const rates = () => [
     { label: "收益率", value: props.performance.moneyWeighted.rate },
     { label: "年化", value: props.performance.moneyWeighted.annualRate },
     { label: "TWR", value: props.performance.rate },
   ];
   return (
-    <div class="mb-6">
-      <dl class="flex flex-wrap gap-x-6 gap-y-1">
-        <For each={items()} keyed={(item) => item.label}>
-          {(item) => (
-            <div class="flex gap-1.5">
-              <dt class="text-muted">{item().label}</dt>
-              <dd class="font-semibold">
-                <Show when={item().value} fallback={<span class="text-muted">—</span>}>
-                  {(value) => <Percent value={value()} signed colored />}
-                </Show>
-              </dd>
-            </div>
-          )}
-        </For>
-      </dl>
-      <p class="mt-1 text-caption text-muted">
-        收益率是收益除以平均投入的本金，年化也按投入的钱算，不到 90 天不计算。TWR
-        只看涨跌幅，不管投入多少，适合和指数比较。
-      </p>
+    // 格子之间露出底色，就是分隔线，手机上两行两列也一样。
+    <dl class="mt-4 mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-4">
+      <Figure label={props.title}>
+        <Money value={props.performance.gain} signed colored />
+      </Figure>
+      <For each={rates()} keyed={(item) => item.label}>
+        {(item) => (
+          <Figure label={item().label}>
+            <Show when={item().value} fallback={<span class="text-muted">—</span>}>
+              {(value) => <Percent value={value()} signed colored />}
+            </Show>
+          </Figure>
+        )}
+      </For>
+    </dl>
+  );
+}
+
+/** 卡片里的一格，上面是名称，下面是数字。 */
+function Figure(props: { label: string; children: JSX.Element }) {
+  return (
+    <div class="bg-subtle px-4 py-3 sm:px-5 sm:py-4">
+      <dt class="text-caption text-muted">{props.label}</dt>
+      <dd class="mt-1 text-xl leading-tight font-semibold tracking-[-0.02em] sm:text-2xl">
+        {props.children}
+      </dd>
     </div>
   );
 }
 
-/** 走势图，可以切换成资产与本金，或者业绩。 */
+/** 时间范围，以及跟着它变化的收益和走势图。图可以切换成资产与本金，或者业绩。 */
 function Trend(props: { performance: Overview["performance"] }) {
   const navigate = useNavigate();
   // 点击后立刻切换选中项，不等新数据。
   const search = useRouterState({ select: (state) => state.location.search });
   const range = () => rangeSchema.catch(DEFAULT_RANGE).parse(search().range);
-  const view = () => viewSchema.catch("value").parse(search().view);
   const label = () => ranges.find((option) => option.value === range())!.label;
+  const view = () => viewSchema.catch("value").parse(search().view);
   const change = (next: { range?: Range; view?: View }) =>
     navigate({ to: "/", search: { ...search(), ...next }, resetScroll: false });
   // 放在这里，切换图表后仍然保留。
   const [shown, setShown] = createSignal(DEFAULT_LINES);
   const incompleteBefore = () => props.performance.incompleteBefore ?? undefined;
   return (
-    <section aria-label="走势">
+    <section aria-label="走势" class="mt-6 border-t border-line pt-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <Segmented
           label="图表内容"
@@ -390,7 +384,8 @@ function Trend(props: { performance: Overview["performance"] }) {
           stretch
         />
       </div>
-      <div class="mt-4">
+      <Figures performance={props.performance} title={gainTitles[range()]} />
+      <div>
         <Show
           when={view() === "returns"}
           fallback={

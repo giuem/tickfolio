@@ -9,6 +9,7 @@
   --color-surface: var(--surface);
   --color-raised: var(--raised);
   --color-sunken: var(--sunken);
+  --color-subtle: var(--subtle);
   --color-text: var(--text);
   --color-muted: var(--muted);
   --color-line: var(--line);

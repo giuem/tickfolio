@@ -4,6 +4,8 @@
   --surface: #f4f6f8;
   --raised: #ffffff;
   --sunken: #e9edf1;
+  /* 在 surface 和 sunken 中间，用在大块的底色上。 */
+  --subtle: #eff2f5;
   --text: #14202b;
   --muted: #576674;
   --line: #d8dfe5;
@@ -46,6 +48,7 @@
   --surface: #10161c;
   --raised: #18212a;
   --sunken: #0b1015;
+  --subtle: #0e1319;
   --text: #e7edf2;
   --muted: #94a3b0;
   --line: #28343f;

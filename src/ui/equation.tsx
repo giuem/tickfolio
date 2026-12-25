@@ -1,8 +1,6 @@
-import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import { directionOf } from "./format";
 import { Money } from "./money";
-import { toneClass } from "./tone";
 
 export interface EquationTerm {
   label: string;
@@ -10,13 +8,9 @@ export interface EquationTerm {
   value: string;
   /** 这一项前面的符号，第一项没有。不填时按正负决定，负数显示成“− 金额”。 */
   operator?: "+" | "−";
-  /** 跟在名称后面，例如收益率。 */
-  detail?: JSX.Element;
-  /** 按涨跌上色。 */
-  colored?: boolean;
 }
 
-/** 一行算式，例如：期初 + 净入金 + 收益 = 当前。手机上每项占一行。 */
+/** 一行算式，例如：累计投入 − 累计取出 = 净投入。手机上每项占一行。 */
 export function Equation(props: { terms: readonly EquationTerm[]; result: EquationTerm }) {
   const operatorOf = ({ operator, value }: EquationTerm) =>
     operator ?? (directionOf(value, 0) === "loss" ? "−" : "+");
@@ -45,15 +39,8 @@ function Operator(props: { children: string }) {
 function Term(props: { term: EquationTerm; value: string }) {
   return (
     <div class="col-start-2 flex items-baseline justify-between gap-2 sm:block sm:flex-1">
-      <span class="text-caption text-muted">
-        {props.term.label} {props.term.detail}
-      </span>
-      <b
-        class={[
-          "block text-title font-semibold tracking-[-0.01em] sm:text-figure",
-          props.term.colored && toneClass[directionOf(props.term.value, 0)],
-        ]}
-      >
+      <span class="text-caption text-muted">{props.term.label}</span>
+      <b class="block text-title font-semibold tracking-[-0.01em] sm:text-figure">
         <Money value={props.value} />
       </b>
     </div>
