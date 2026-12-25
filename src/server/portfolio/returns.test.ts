@@ -524,6 +524,9 @@ test("收益率按日连乘，不受出入金影响", async () => {
   });
   expect(result!.points.map((point) => point.principal)).toEqual(["1000", "3200", "3200"]);
   expect(result!.points.map((point) => point.rate)).toEqual(["0", "0.1", "-0.01"]);
+  // 从最高点跌了 10%，不是从期初算的 1%。
+  expect(result!.points.map((point) => point.drawdown)).toEqual(["0", "0", "-0.1"]);
+  expect(result!.maxDrawdown).toBe("-0.1");
 });
 
 test("没有数据时返回空", async () => {

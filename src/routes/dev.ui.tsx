@@ -7,6 +7,7 @@ import { Dialog } from "~/ui/dialog";
 import { DisplayContext } from "~/ui/display";
 import { type Currency, sharesOf } from "~/ui/format";
 import { Money } from "~/ui/money";
+import { MonthChart } from "~/ui/month-chart";
 import { Notice } from "~/ui/notice";
 import { Percent } from "~/ui/percent";
 import { RateChart } from "~/ui/rate-chart";
@@ -187,21 +188,34 @@ function Showcase() {
   /** 由同一份走势算出收益率，指数是按比例变化的假数据。 */
   const rates = createMemo(() => {
     let growth = 1;
+    let peak = 1;
     const mine = points().map((point, index, all) => {
       if (index > 0) growth *= 1 + Number(point.gain) / Number(all[index - 1]!.value);
-      return { date: point.date, rate: (growth - 1).toFixed(8) };
+      peak = Math.max(peak, growth);
+      const drawdown = (growth / peak - 1).toFixed(8);
+      return { date: point.date, rate: (growth - 1).toFixed(8), drawdown };
     });
     const scaled = (factor: number, wave: number) =>
       mine.map(({ rate }, index) =>
         (Number(rate) * factor + Math.sin(index / 9) * wave * Math.min(index / 60, 1)).toFixed(8),
       );
     const others = [
-      { symbol: "HSI", name: "恒生指数", rates: scaled(-0.4, 0.04) },
       { symbol: "SPX", name: "标普 500", rates: scaled(0.7, 0.015) },
       { symbol: "IXIC", name: "纳斯达克", rates: scaled(1.2, 0.03) },
+      { symbol: "HSI", name: "恒生指数", rates: scaled(-0.4, 0.04) },
+      { symbol: "CSI300", name: "沪深 300", rates: scaled(0.2, -0.03) },
+      { symbol: "BTC", name: "比特币", rates: scaled(1.8, -0.08) },
     ];
-    return { mine, others };
+    const maxDrawdown = Math.min(0, ...mine.map(({ drawdown }) => Number(drawdown)));
+    return { mine, others, maxDrawdown: String(maxDrawdown) };
   });
+  const [shownLines, setShownLines] = createSignal<readonly string[]>(["SPX", "IXIC"]);
+  const months = Array.from({ length: 15 }, (_, index) => ({
+    month: new Date(Date.UTC(2025, 9 + index, 1)).toISOString().slice(0, 7),
+    rate: (Math.sin(index * 1.7) * 0.08).toFixed(6),
+    gain: (Math.sin(index * 1.7) * 18000).toFixed(2),
+    compared: (Math.cos(index * 1.3) * 0.04).toFixed(6),
+  }));
 
   const shareItems = () =>
     groups.map((group) => ({ label: group.key, value: amount(groupValue(group)) }));
@@ -327,9 +341,16 @@ function Showcase() {
         <RateChart
           points={rates().mine}
           others={rates().others}
+          maxDrawdown={rates().maxDrawdown}
+          shown={shownLines()}
+          onShownChange={setShownLines}
           label="收益率对比"
           incompleteBefore={chartCase() === "incomplete" ? "2026-11-30" : undefined}
         />
+      </Section>
+
+      <Section title="月度收益">
+        <MonthChart months={months} compared="标普 500" label="月度收益" />
       </Section>
 
       <Section title="资产分布">

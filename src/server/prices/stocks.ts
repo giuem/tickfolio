@@ -7,9 +7,7 @@ import { findBenchmark } from "./benchmarks";
 import { fromSessionBars, isMarket, sessionDate, type Market } from "./sessions";
 import type { Instrument, PriceSource } from "./types";
 
-const isSupported = (instrument: Instrument) =>
-  (instrument.kind === "stock" && isMarket(instrument.market)) ||
-  findBenchmark(instrument) !== undefined;
+const isStock = ({ kind, market }: Instrument) => kind === "stock" && isMarket(market);
 /** 部分接口会拒绝没有浏览器标识的请求。 */
 const headers = { "user-agent": "Mozilla/5.0" };
 
@@ -56,7 +54,7 @@ const yahooNotFound = z.object({
 
 function yahooSymbol(instrument: Instrument) {
   const benchmark = findBenchmark(instrument);
-  if (benchmark) return encodeURIComponent(benchmark.yahoo);
+  if (benchmark?.yahoo) return encodeURIComponent(benchmark.yahoo);
   const { market, symbol } = instrument;
   switch (market as Market) {
     case "US":
@@ -73,7 +71,7 @@ const beijing = (symbol: string) => /^(4|8|92)/.test(symbol);
 
 export const yahoo: PriceSource = {
   id: "yahoo",
-  supports: isSupported,
+  supports: (instrument) => isStock(instrument) || !!findBenchmark(instrument)?.yahoo,
   async load(ctx, instrument, from) {
     const market = instrument.market as Market;
     const url = new URL(
@@ -135,7 +133,7 @@ const currencies: Record<Market, string> = { US: "USD", HK: "HKD", CN: "CNY" };
 /** 美股要区分交易所，代码里看不出来，所以依次尝试纳斯达克、纽交所和美交所。 */
 function eastmoneyIds(instrument: Instrument) {
   const benchmark = findBenchmark(instrument);
-  if (benchmark) return [benchmark.eastmoney];
+  if (benchmark?.eastmoney) return [benchmark.eastmoney];
   const { market, symbol } = instrument;
   switch (market as Market) {
     case "US":
@@ -149,7 +147,7 @@ function eastmoneyIds(instrument: Instrument) {
 
 export const eastmoney: PriceSource = {
   id: "eastmoney",
-  supports: isSupported,
+  supports: (instrument) => isStock(instrument) || !!findBenchmark(instrument)?.eastmoney,
   async load(ctx, instrument, from) {
     const market = instrument.market as Market;
     for (const secid of eastmoneyIds(instrument)) {

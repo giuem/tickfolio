@@ -15,6 +15,8 @@ export interface PerformancePoint {
   gain: string;
   /** 从期初到这天的时间加权收益率。 */
   rate: string;
+  /** 比期初以来的最高点低多少，没有低时是 0。 */
+  drawdown: string;
 }
 
 /**
@@ -95,6 +97,8 @@ export async function getPerformance(
   let existing = new Decimal(0);
   let gain = new Decimal(0);
   let growth = new Decimal(1);
+  let peak = growth;
+  let maxDrawdown = new Decimal(0);
   const rateSoFar = () => growth.minus(1).toDecimalPlaces(8).toString();
   const points: PerformancePoint[] = [];
   for (const [index, day] of days.entries()) {
@@ -106,6 +110,9 @@ export async function getPerformance(
       // 收益率按日连乘。净入金按当天结束时发生处理，所以除以前一天的资产。
       if (value.gt(0)) growth = growth.times(dayGain.div(value).plus(1));
     }
+    peak = Decimal.max(peak, growth);
+    const drawdown = growth.div(peak).minus(1).toDecimalPlaces(8);
+    maxDrawdown = Decimal.min(maxDrawdown, drawdown);
     value = new Decimal(day.value!);
     points.push({
       date: day.date,
@@ -113,6 +120,7 @@ export async function getPerformance(
       principal: opening.plus(netFlow).plus(existing).toString(),
       gain: dayGain.toString(),
       rate: rateSoFar(),
+      drawdown: drawdown.toString(),
     });
   }
   return {
@@ -124,6 +132,7 @@ export async function getPerformance(
     gain: gain.toString(),
     closing: value.toString(),
     rate: rateSoFar(),
+    maxDrawdown: maxDrawdown.toString(),
     points,
   };
 }

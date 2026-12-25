@@ -13,8 +13,8 @@ test("刻度间隔整齐，跨度小时保留小数", () => {
 
 test("纵轴包含所有的线和 0，按日历日期定位", () => {
   const points = [
-    { date: "2026-12-01", rate: "0" },
-    { date: "2026-12-04", rate: "0.1" },
+    { date: "2026-12-01", rate: "0", drawdown: "0" },
+    { date: "2026-12-04", rate: "0.1", drawdown: "0" },
   ];
   const { rows, lines, bottom, top, lastDay } = layoutRateChart(points, [{ rates: ["0", "-0.1"] }]);
   expect(rows).toEqual([
@@ -33,7 +33,10 @@ test("纵轴包含所有的线和 0，按日历日期定位", () => {
 });
 
 test("一直没有涨跌时，纵轴仍有范围", () => {
-  const { bottom, top, ticks } = layoutRateChart([{ date: "2026-12-01", rate: "0" }], []);
+  const { bottom, top, ticks } = layoutRateChart(
+    [{ date: "2026-12-01", rate: "0", drawdown: "0" }],
+    [],
+  );
   expect(bottom).toBeLessThan(0);
   expect(top).toBeGreaterThan(0);
   expect(ticks.some((tick) => tick.value === 0)).toBe(true);

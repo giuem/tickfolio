@@ -10,6 +10,8 @@ import type { DisplayCurrency } from "./calculate";
 import { getFreshness } from "./freshness";
 import { getHoldings } from "./holdings";
 import { getInvested } from "./invested";
+import { moneyWeighted } from "./money-weighted";
+import { getMonthly } from "./monthly";
 import { getPerformance } from "./performance";
 import { baselineOf, type Range } from "./ranges";
 import { readConsistently } from "./read";
@@ -77,7 +79,11 @@ export function getOverview(
         existing: amount(performance.existing),
         gain: amount(performance.gain),
         closing: amount(performance.closing),
+        /** 时间加权收益率，不受出入金影响，用来和指数比较。 */
         rate: performance.rate,
+        /** 按实际投入的钱算的收益率和年化。 */
+        moneyWeighted: moneyWeighted(performance.points),
+        maxDrawdown: performance.maxDrawdown,
         /** 这一天之前缺少一部分账户。 */
         incompleteBefore: complete && complete > performance.from ? complete : null,
         points: performance.points.map((point) => ({
@@ -86,13 +92,15 @@ export function getOverview(
           principal: amount(point.principal),
           gain: amount(point.gain),
           rate: point.rate,
+          drawdown: point.drawdown,
         })),
-        /** 同一段时间里各个指数的涨跌幅，和 points 逐日对应。 */
+        /** 同一段时间里各个指数和比特币的涨跌幅，和 points 逐日对应。 */
         benchmarks: await getBenchmarks(
           tx,
           performance.points.map(({ date }) => date),
         ),
       },
+      monthly: await getMonthly(tx, currency, through, scope),
       groups: { category: groups.category.map(toShare), account: groups.account.map(toShare) },
       movers,
       freshness,

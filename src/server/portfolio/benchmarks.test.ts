@@ -1,12 +1,15 @@
+import { eq } from "drizzle-orm";
 import { expect, test } from "vite-plus/test";
 import { ensureInstruments } from "../accounts/snapshots";
-import { prices } from "../db/schema";
+import { addDays, startOfDay } from "../calendar";
+import { instruments, prices } from "../db/schema";
 import { benchmarkRefs } from "../prices/benchmarks";
 import { getBenchmarks } from "./benchmarks";
 import { at, createPortfolio, holding, usd } from "./testing";
 import { getOverview } from "./overview";
 
-const [hsi, spx] = benchmarkRefs as [(typeof benchmarkRefs)[0], (typeof benchmarkRefs)[0]];
+const refOf = (name: string) => benchmarkRefs.find(({ symbol }) => symbol === name)!;
+const [hsi, spx] = [refOf("HSI"), refOf("SPX")];
 
 async function setup() {
   const portfolio = await createPortfolio("2026-12-10");
@@ -46,6 +49,29 @@ test("行情没有早到期初时先不显示", async () => {
     { symbol: "SPX", rates: ["0", "0.01428571"] },
   ]);
   expect(await read([])).toEqual([]);
+});
+
+test("比特币每天零点收盘，当天的收盘价可以作为期初", async () => {
+  const { db } = await setup();
+  const [btc] = await db.select().from(instruments).where(eq(instruments.symbol, "BTC"));
+  await db.insert(prices).values(
+    [
+      ["2026-12-07", "90000"],
+      ["2026-12-08", "99000"],
+    ].map(([date, price]) => ({
+      instrumentId: btc!.id,
+      date: date!,
+      price: price!,
+      currency: "USDT",
+      source: "test",
+      asOf: startOfDay(addDays(date!, 1)),
+    })),
+  );
+  const read = (days: string[]) => db.transaction((tx) => getBenchmarks(tx, days));
+  expect(await read(["2026-12-07", "2026-12-08"])).toMatchObject([
+    { symbol: "BTC", rates: ["0", "0.1"] },
+  ]);
+  expect(await read(["2026-12-06", "2026-12-08"])).toEqual([]);
 });
 
 test("总览里指数和走势逐日对应，不算进资产", async () => {

@@ -104,8 +104,7 @@ test("只重试没有取到价格的资产", async () => {
   ]);
   const engine = await start();
   expect((await readStatus(engine)).prices).toMatchObject({
-    // 包括 3 个指数。
-    count: 6,
+    count: 3 + benchmarkRefs.length,
     nextAt: later.toISOString(),
     failing: [{ message: "连不上。", names: ["AAPL", "TSLA"], since: later.toISOString() }],
   });

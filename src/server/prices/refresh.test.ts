@@ -431,13 +431,14 @@ test("指数从最早的快照开始取，有了更早的快照时重新取", as
     return new Date(seconds * 1000 + 8 * 3_600_000).toISOString().slice(0, 10);
   };
   expect(await requestedFrom()).toBe("2026-12-08");
-  expect((await index()).map(({ symbol }) => symbol).toSorted()).toEqual(["HSI", "IXIC", "SPX"]);
+  const symbols = (await index()).map(({ symbol }) => symbol);
+  expect(symbols.toSorted()).toEqual(["BTC", "CSI300", "HSI", "IXIC", "SPX"]);
   // 已经取过，还没到下一次的时间。
   expect(await requestedFrom()).toBeUndefined();
   await hold(new Date("2026-06-15T04:00:00Z"), []);
   expect(await requestedFrom()).toBe("2026-06-01");
   expect(await requestedFrom()).toBeUndefined();
-  expect(await index()).toHaveLength(3);
+  expect(await index()).toHaveLength(5);
 });
 
 test("还没有账户时不添加指数，指数一直取不到时接着重试", async () => {

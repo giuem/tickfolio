@@ -6,7 +6,7 @@ import { getDb } from "~/server/db/client";
 import { currentDisplay } from "~/server/display";
 import { getOverview } from "~/server/portfolio/overview";
 import { present } from "~/server/portfolio/present";
-import { RANGES } from "~/server/portfolio/ranges";
+import { type Range, RANGES } from "~/server/portfolio/ranges";
 import { getProvider } from "~/server/providers/registry";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { DisplayScope } from "~/ui/display";
@@ -14,6 +14,7 @@ import { EmptyPage } from "~/ui/empty-page";
 import { Equation } from "~/ui/equation";
 import { directionOf, formatDate, formatMoment } from "~/ui/format";
 import { Money } from "~/ui/money";
+import { MonthChart } from "~/ui/month-chart";
 import { Percent } from "~/ui/percent";
 import { RateChart } from "~/ui/rate-chart";
 import { Segmented } from "~/ui/segmented";
@@ -28,6 +29,8 @@ import { tagSchema } from "./-tags/tag-schema";
 
 const rangeSchema = z.enum(RANGES);
 const DEFAULT_RANGE = "ytd";
+/** 走势图显示资产还是业绩。 */
+const viewSchema = z.enum(["value", "returns"]);
 
 const loadOverview = createServerFn({ method: "GET" })
   .validator(z.object({ range: rangeSchema, tag: tagSchema }))
@@ -40,6 +43,7 @@ const loadOverview = createServerFn({ method: "GET" })
 export const Route = createFileRoute("/")({
   validateSearch: z.object({
     range: rangeSchema.optional().catch(undefined),
+    view: viewSchema.optional().catch(undefined),
     tag: tagSchema.catch(undefined),
   }),
   loaderDeps: ({ search }) => ({ range: search.range ?? DEFAULT_RANGE, tag: search.tag }),
@@ -56,6 +60,15 @@ const ranges = [
   { value: "all", label: "全部" },
 ] as const;
 
+/** 业绩图上默认和谁比较，其余的点图例显示。 */
+const DEFAULT_LINES: readonly string[] = ["SPX", "IXIC"];
+
+const views = [
+  { value: "value", label: "资产与本金" },
+  { value: "returns", label: "业绩" },
+] as const;
+
+type View = z.infer<typeof viewSchema>;
 type Loaded = Awaited<ReturnType<typeof loadOverview>>;
 type Overview = Extract<Loaded["overview"], { state: "ready" }>;
 
@@ -137,14 +150,14 @@ function Content(props: { overview: Overview; now: string }) {
           {
             label: "收益",
             value: performance().gain,
-            detail: <Percent value={performance().rate} signed colored />,
             colored: true,
           },
         ]}
         result={{ label: "当前资产", value: performance().closing }}
       />
+      <Rates performance={performance()} />
       <Trend performance={performance()} />
-      <RateComparison performance={performance()} />
+      <Monthly monthly={props.overview.monthly} />
       <div class="mt-8 grid gap-8 sm:grid-cols-2">
         <Distribution groups={props.overview.groups} />
         <Movers movers={props.overview.movers} />
@@ -315,62 +328,111 @@ function Freshness(props: {
   );
 }
 
-/** 选中的时间范围。点击后立刻切换，不等新数据。 */
-function useRange() {
-  const search = useRouterState({ select: (state) => state.location.search });
-  const range = () => rangeSchema.catch(DEFAULT_RANGE).parse(search().range);
-  const label = () => ranges.find((option) => option.value === range())!.label;
-  return { search, range, label };
+/** 所选时间范围的几种收益率。它们可能相差很多，所以说明各自的算法。 */
+function Rates(props: { performance: Overview["performance"] }) {
+  const items = () => [
+    { label: "收益率", value: props.performance.moneyWeighted.rate },
+    { label: "年化", value: props.performance.moneyWeighted.annualRate },
+    { label: "TWR", value: props.performance.rate },
+  ];
+  return (
+    <div class="mb-6">
+      <dl class="flex flex-wrap gap-x-6 gap-y-1">
+        <For each={items()} keyed={(item) => item.label}>
+          {(item) => (
+            <div class="flex gap-1.5">
+              <dt class="text-muted">{item().label}</dt>
+              <dd class="font-semibold">
+                <Show when={item().value} fallback={<span class="text-muted">—</span>}>
+                  {(value) => <Percent value={value()} signed colored />}
+                </Show>
+              </dd>
+            </div>
+          )}
+        </For>
+      </dl>
+      <p class="mt-1 text-caption text-muted">
+        收益率是收益除以平均投入的本金，年化也按投入的钱算，不到 90 天不计算。TWR
+        只看涨跌幅，不管投入多少，适合和指数比较。
+      </p>
+    </div>
+  );
 }
 
+/** 走势图，可以切换成资产与本金，或者业绩。 */
 function Trend(props: { performance: Overview["performance"] }) {
   const navigate = useNavigate();
-  const { search, range, label } = useRange();
+  // 点击后立刻切换选中项，不等新数据。
+  const search = useRouterState({ select: (state) => state.location.search });
+  const range = () => rangeSchema.catch(DEFAULT_RANGE).parse(search().range);
+  const view = () => viewSchema.catch("value").parse(search().view);
+  const label = () => ranges.find((option) => option.value === range())!.label;
+  const change = (next: { range?: Range; view?: View }) =>
+    navigate({ to: "/", search: { ...search(), ...next }, resetScroll: false });
+  // 放在这里，切换图表后仍然保留。
+  const [shown, setShown] = createSignal(DEFAULT_LINES);
+  const incompleteBefore = () => props.performance.incompleteBefore ?? undefined;
   return (
-    <section>
+    <section aria-label="走势">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-title font-semibold">资产与本金</h2>
+        <Segmented
+          label="图表内容"
+          options={views}
+          value={view()}
+          onChange={(value) => change({ view: value })}
+          stretch
+        />
         <Segmented
           label="时间范围"
           options={ranges}
           value={range()}
-          onChange={(value) =>
-            navigate({ to: "/", search: { ...search(), range: value }, resetScroll: false })
-          }
+          onChange={(value) => change({ range: value })}
           stretch
         />
       </div>
       <div class="mt-4">
-        <ValueChart
-          points={props.performance.points}
-          label={`${label()}资产与本金走势`}
-          incompleteBefore={props.performance.incompleteBefore ?? undefined}
-        />
+        <Show
+          when={view() === "returns"}
+          fallback={
+            <ValueChart
+              points={props.performance.points}
+              label={`${label()}资产与本金走势`}
+              incompleteBefore={incompleteBefore()}
+            />
+          }
+        >
+          <RateChart
+            points={props.performance.points}
+            others={props.performance.benchmarks}
+            maxDrawdown={props.performance.maxDrawdown}
+            shown={shown()}
+            onShownChange={setShown}
+            label={`${label()}收益率对比`}
+            incompleteBefore={incompleteBefore()}
+          />
+          <p class="mt-2 text-caption text-muted">
+            指数和比特币按价格计算，不含股息和汇率变化。
+            <Show when={props.performance.benchmarks.length === 0}>
+              指数行情还没有取到，稍后再来看。
+            </Show>
+          </p>
+        </Show>
       </div>
     </section>
   );
 }
 
-/** 收益率和指数对比，时间范围和上面的走势图一致。 */
-function RateComparison(props: { performance: Overview["performance"] }) {
-  const { label } = useRange();
+function Monthly(props: { monthly: Overview["monthly"] }) {
   return (
     <section class="mt-8">
       <h2 class="text-title font-semibold">
-        收益率对比<span class="ml-2 text-control font-normal text-muted">{label()}</span>
+        月度收益<span class="ml-2 text-control font-normal text-muted">最近 24 个月</span>
       </h2>
-      <p class="text-caption text-muted">
-        时间加权收益率（TWR），不受出入金影响。指数按点位计算，不含股息和汇率变化。
-        <Show when={props.performance.benchmarks.length === 0}>
-          指数行情还没有取到，稍后再来看。
-        </Show>
-      </p>
       <div class="mt-3">
-        <RateChart
-          points={props.performance.points}
-          others={props.performance.benchmarks}
-          label={`${label()}收益率对比`}
-          incompleteBefore={props.performance.incompleteBefore ?? undefined}
+        <MonthChart
+          months={props.monthly.months}
+          compared={props.monthly.compared}
+          label="最近 24 个月的月度收益"
         />
       </div>
     </section>

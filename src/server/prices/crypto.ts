@@ -3,11 +3,13 @@ import { addDays, startOfDay, toDay } from "../calendar";
 import { decimalString } from "../decimal";
 import { NoQuotesError } from "../providers/errors";
 import { parseResponse, requestJson } from "../providers/http";
+import { findBenchmark } from "./benchmarks";
 import { fromDailyBars } from "./sessions";
 import type { Instrument, PriceHistory, PriceSource } from "./types";
 
 const DAY = 24 * 3_600_000;
-const isCoin = ({ kind, market }: Instrument) => kind === "crypto" && market === "";
+const isCoin = (instrument: Instrument) =>
+  (instrument.kind === "crypto" && instrument.market === "") || !!findBenchmark(instrument)?.coin;
 const milliseconds = z.string().transform((text) => new Date(Number(text)));
 
 /** 交易所的价格以 USDT 计价。USDT 自己恒为 1，它对美元的价格在汇率表里。 */

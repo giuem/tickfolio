@@ -5,6 +5,8 @@ export interface RatePoint {
   date: string;
   /** 从第一个点到这天的收益率，"0.0142" 是 1.42%。 */
   rate: string;
+  /** 比之前的最高点低多少，没有低时是 0。 */
+  drawdown: string;
 }
 
 const DAY = 86_400_000;
@@ -25,16 +27,31 @@ export function layoutRateChart(
   const rows = toRows(points.map((point) => point.rate));
   const lines = others.map(({ rates }) => toRows(rates));
 
+  const drawdowns = points.map(({ drawdown }, index) => ({
+    day: days[index]!,
+    drawdown: Number(drawdown),
+  }));
+  return {
+    firstDay,
+    lastDay: days.at(-1)!,
+    rows,
+    lines,
+    drawdowns,
+    ...rateRange([rows, ...lines].flatMap((line) => line.map(({ rate }) => rate))),
+  };
+}
+
+/** 纵轴的范围和刻度，包含 0，上下留一点空白。 */
+export function rateRange(rates: readonly number[]) {
   let [low, high] = [0, 0];
-  for (const { rate } of [rows, ...lines].flat()) {
+  for (const rate of rates) {
     low = Math.min(low, rate);
     high = Math.max(high, rate);
   }
   // 一直没有涨跌时也留出范围，让线落在中间。
   if (low === high) [low, high] = [-0.01, 0.01];
   const padding = (high - low) * PADDING;
-  const [bottom, top] = [low - padding, high + padding];
-  return { firstDay, lastDay: days.at(-1)!, rows, lines, bottom, top, ticks: rateTicks(low, high) };
+  return { bottom: low - padding, top: high + padding, ticks: rateTicks(low, high) };
 }
 
 /** 间隔是 1、2、5 乘以 10 的幂的整齐刻度，包含 0。 */

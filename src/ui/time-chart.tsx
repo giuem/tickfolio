@@ -3,6 +3,12 @@ import { mountChart } from "@tanstack/charts/dom";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 
+const heights = {
+  short: "h-45 sm:h-55",
+  normal: "h-65 sm:h-75",
+  tall: "h-80 sm:h-95",
+};
+
 /**
  * 横轴是日期的图表，悬停或用方向键读数。
  * 图上可以选中的点要和 points 逐个对应，其余的线和文字用 decorative 包起来。
@@ -14,6 +20,7 @@ export function TimeChart<TDatum, TPoint>(props: {
   definition: DomChartDefinition<TDatum, number, number>;
   /** 选中某一天时读出的文字。 */
   spoken: (index: number) => string;
+  size?: keyof typeof heights;
   /** 图表上方的读数，active 是选中的是第几个点。 */
   children: (active: () => number) => JSX.Element;
 }) {
@@ -76,7 +83,7 @@ export function TimeChart<TDatum, TPoint>(props: {
         aria-valuemax={points().length - 1}
         aria-valuenow={active()}
         aria-valuetext={props.spoken(active())}
-        class="mt-2 h-65 touch-pan-y rounded-sm text-chart sm:h-75"
+        class={["mt-2 touch-pan-y rounded-sm text-chart", heights[props.size ?? "normal"]]}
         onKeyDown={onKeyDown}
         onBlur={() => setSelection(null)}
         onPointerMove={(event) => {
