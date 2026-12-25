@@ -54,10 +54,10 @@ export async function createPortfolio(today: string) {
   return {
     db,
     deps,
-    connect: async (name: string, providerId = "inferred") => {
+    connect: async (name: string, providerId = "inferred", { recordCashFlows = true } = {}) => {
       const [row] = await db
         .insert(accounts)
-        .values({ providerId, name, lastSuccessAt: new Date() })
+        .values({ providerId, name, recordCashFlows, lastSuccessAt: new Date() })
         .returning();
       const accountId = row!.id;
       return {

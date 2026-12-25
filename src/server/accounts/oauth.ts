@@ -21,6 +21,7 @@ type NewAccount = {
   provider: string;
   name: string;
   schedule?: (typeof accounts.$inferSelect)["schedule"];
+  recordCashFlows?: boolean;
   accountId?: undefined;
 };
 /** 重新授权已有的账户，历史数据不变。 */
@@ -39,7 +40,12 @@ export async function startOAuth(
   const { db, key, fetch } = deps;
   const { providerId, ...target } =
     request.accountId === undefined
-      ? { providerId: request.provider, name: request.name, schedule: request.schedule }
+      ? {
+          providerId: request.provider,
+          name: request.name,
+          schedule: request.schedule,
+          recordCashFlows: request.recordCashFlows,
+        }
       : {
           providerId: (await findAccount(deps, request.accountId)).providerId,
           accountId: request.accountId,
@@ -93,7 +99,8 @@ export async function finishOAuth(
       await reconnectAccount(deps, request.accountId, credentials);
       return { connected: request.accountId };
     }
-    const account = { name: request.name!, schedule: request.schedule };
+    const { schedule, recordCashFlows } = request;
+    const account = { name: request.name!, schedule, recordCashFlows };
     return { connected: await connectAccount(deps, provider, account, credentials) };
   } catch (cause) {
     if (cause instanceof DuplicateError) return { error: "duplicate" };

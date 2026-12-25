@@ -50,6 +50,7 @@ async function setup() {
             origin,
             name: "长桥",
             schedule: "daily",
+            recordCashFlows: false,
           })
         : await startOAuth(deps, { origin, accountId });
     return new URL(url).searchParams.get("state")!;
@@ -73,6 +74,7 @@ test("授权完成后新建账户，保存第一份快照和加密的令牌", as
     providerId: "longbridge",
     name: "长桥",
     schedule: "daily",
+    recordCashFlows: false,
     status: "active",
   });
   expect(decryptCredentials(account.credentials!, deps.key)).toMatchObject({

@@ -21,7 +21,7 @@ export interface SyncDeps {
 /** 平台入账可能延迟，每次多查几天，重复的记录由流水号去重。 */
 const CASH_FLOW_OVERLAP = 7 * 24 * 3_600_000;
 
-type NewAccount = Pick<typeof accounts.$inferInsert, "name" | "schedule">;
+type NewAccount = Pick<typeof accounts.$inferInsert, "name" | "schedule" | "recordCashFlows">;
 
 /** 解析用户填写的，或者 OAuth 换来的凭证。 */
 function parseInput<C>(provider: PositionProvider<C>, input: unknown): C {

@@ -4,6 +4,7 @@ import type { Database } from "../db/client";
 import { accounts, backfills, cashFlows, dailyValues, snapshots } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "../portfolio/calculate";
+import { BEGINNING, lockAccount, markStale } from "../portfolio/stale";
 import type { PositionProvider } from "../providers/types";
 import { findGaps } from "./backfill";
 import { syncInterval } from "./schedule";
@@ -105,18 +106,25 @@ async function changeAccount(
 ) {
   await db.transaction(async (tx) => {
     const owned = eq(accounts.id, accountId);
+    // 更新和重算也是先拿这把锁，再改账户，顺序相同才不会互相等待。
+    await lockAccount(tx, accountId);
     const [account] = await tx.select().from(accounts).where(owned).for("update");
     if (!account) return;
     const changes = change(account, findProvider(account.providerId));
     if (Object.keys(changes).length > 0) await tx.update(accounts).set(changes).where(owned);
+    const { recordCashFlows = account.recordCashFlows } = changes;
+    if (recordCashFlows !== account.recordCashFlows) await markStale(tx, BEGINNING, owned);
   });
 }
 
-/** 修改名称和更新频率。新的频率从上次成功更新开始算。 */
+/**
+ * 修改名称、更新频率，以及要不要记录出入金。新的频率从上次成功更新开始算。
+ * 改了要不要记录时，全部历史都要重算，由后台完成。
+ */
 export function updateSettings(
   deps: ManageDeps,
   accountId: number,
-  settings: { name: string; schedule: Schedule },
+  settings: { name: string; schedule: Schedule; recordCashFlows: boolean },
 ) {
   return changeAccount(deps, accountId, (account, provider) => {
     if (account.schedule === settings.schedule || account.status !== "active") return settings;

@@ -4,7 +4,7 @@ import { addDays } from "../calendar";
 import { accounts, cashFlows, positions, prices, snapshots } from "../db/schema";
 
 /** 早于任何记录的日期，表示从头开始。 */
-const BEGINNING = "1970-01-01";
+export const BEGINNING = "1970-01-01";
 
 /** 同一账户的修改和重算排队执行，后开始的能读到先完成的结果。 */
 export async function lockAccount(tx: Transaction, accountId: number) {

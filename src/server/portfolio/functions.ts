@@ -50,18 +50,23 @@ export const removeTag = createServerFn({ method: "POST" })
 const earliest = (items: { since: string | undefined }[]) =>
   items.flatMap(({ since }) => since ?? []).toSorted()[0];
 
-/** 投入可以算在哪些标签和账户上。since 是开始自动识别充值和提现的日期，手动录入的账户没有。 */
+/** 投入可以算在哪些标签和账户上。since 是开始自动识别充值和提现的日期，手动录入的和不记录出入金的账户没有。 */
 async function loadTargets() {
   const db = getDb();
   const starts = await db.transaction(loadStarts);
   const rows = await db
-    .select({ id: accounts.id, name: accounts.name, providerId: accounts.providerId })
+    .select({
+      id: accounts.id,
+      name: accounts.name,
+      providerId: accounts.providerId,
+      recordCashFlows: accounts.recordCashFlows,
+    })
     .from(accounts)
     .orderBy(asc(accounts.createdAt), asc(accounts.id));
-  const listed = rows.map(({ providerId, ...account }) => ({
-    ...account,
-    since: getProvider(providerId).auth.type === "none" ? undefined : starts.get(account.id),
-  }));
+  const listed = rows.map(({ providerId, recordCashFlows, ...account }) => {
+    const isRecorded = recordCashFlows && getProvider(providerId).auth.type !== "none";
+    return { ...account, since: isRecorded ? starts.get(account.id) : undefined };
+  });
   const tags = (await listTags(db)).map(({ id, name, scope }) => ({
     id,
     name,

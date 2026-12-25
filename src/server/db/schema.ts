@@ -55,6 +55,8 @@ export const accounts = pgTable("accounts", {
   /** 平台上的账户编号，例如 UID、钱包地址。用来认出重复添加的账户，更新后才有。 */
   platformIds: jsonb().$type<string[]>().notNull().default([]),
   schedule: syncSchedule().notNull().default("default"),
+  /** 自动识别的出入金算不算投入。不算时当作已有资产，投入由用户自己录。手动录入的账户用不到。 */
+  recordCashFlows: boolean().notNull().default(true),
   status: accountStatus().notNull().default("active"),
   /** 下一次自动更新的时间。为空表示只手动更新，或等待重新连接。 */
   nextSyncAt: moment(),
@@ -121,10 +123,11 @@ export const oauthRequests = pgTable(
     /** state 的 SHA-256。 */
     stateHash: text().primaryKey(),
     providerId: text().notNull(),
-    /** 要重新授权的账户。为空表示新建，这时 name 和 schedule 是新账户的设置。 */
+    /** 要重新授权的账户。为空表示新建，这时 name、schedule 和 recordCashFlows 是新账户的设置。 */
     accountId: ref().references(() => accounts.id, { onDelete: "cascade" }),
     name: text(),
     schedule: syncSchedule().notNull().default("default"),
+    recordCashFlows: boolean().notNull().default(true),
     redirectUri: text().notNull(),
     /** AES-256-GCM 密文，包含换取令牌要用的 PKCE verifier。 */
     pending: text().notNull(),

@@ -2,6 +2,7 @@ import { useNavigate, useRouter } from "@tanstack/solid-router";
 import { For, Show, createSignal, untrack } from "solid-js";
 import { type ProviderInfo, type Source, connectSources } from "~/server/accounts/functions";
 import { Button } from "~/ui/button";
+import { Checkbox } from "~/ui/checkbox";
 import { Dialog } from "~/ui/dialog";
 import { Select } from "~/ui/select";
 import { TextField } from "~/ui/text-field";
@@ -52,6 +53,22 @@ export function FormError(props: { message: string | undefined }) {
         {props.message}
       </p>
     </Show>
+  );
+}
+
+/** 要不要把充值和提现算作投入。账户之间经常互相划转时，可以关掉，自己录投入。 */
+export function RecordCashFlows(props: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <Checkbox
+      label="自动记录出入金"
+      hint={
+        props.checked
+          ? "充值和提现算作投入和取出。"
+          : "充值和提现不算投入，也不算收益，不显示在出入金页。投入要自己录。"
+      }
+      checked={props.checked}
+      onChange={props.onChange}
+    />
   );
 }
 
@@ -137,6 +154,7 @@ function ConnectForm(props: {
   const names = () => props.accounts.map((account) => account.name);
   const [name, setName] = createSignal(untrack(() => defaultName(props.provider.name, names())));
   const [schedule, setSchedule] = createSignal<Schedule>("default");
+  const [recordCashFlows, setRecordCashFlows] = createSignal(true);
   const [input, setInput] = createSignal<Record<string, string>>({});
 
   /** 可以一次添加几个账户、每个账户各填一个的内容。 */
@@ -159,8 +177,15 @@ function ConnectForm(props: {
 
   const connectAll = async (sources: { name: string; input: Record<string, string> }[]) => {
     const { id: providerId } = props.provider;
-    const data = { providerId, schedule: schedule(), sources, reuseFrom: reused()?.id };
-    return connectSources({ data });
+    return connectSources({
+      data: {
+        providerId,
+        schedule: schedule(),
+        recordCashFlows: recordCashFlows(),
+        sources,
+        reuseFrom: reused()?.id,
+      },
+    });
   };
 
   const connectOne = () =>
@@ -261,6 +286,7 @@ function ConnectForm(props: {
           value={schedule()}
           onChange={setSchedule}
         />
+        <RecordCashFlows checked={recordCashFlows()} onChange={setRecordCashFlows} />
       </Show>
       <FormError message={error()} />
       <WaitHint show={slow()} />

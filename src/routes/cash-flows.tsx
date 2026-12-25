@@ -79,7 +79,7 @@ function Content(props: { result: Result; onOpen: (key: string) => void }) {
         </Button>
       </div>
       <p class="mt-1 text-muted">
-        只有你投进投资账户的钱算投入。接入以前的投入自己录，之后的充值和提现会自动识别，不对的可以更正。
+        只有你投进投资账户的钱算投入。接入以前的投入自己录，之后的充值和提现会自动识别，不对的可以更正。不想自动识别的账户，可以在它的设置里关掉。
       </p>
       <Equation
         terms={[

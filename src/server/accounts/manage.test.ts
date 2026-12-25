@@ -83,21 +83,39 @@ test("改频率后，从上次更新开始按新的间隔安排", async () => {
   const { deps, connect, read } = await setup();
   const id = await connect("主账户");
   vi.setSystemTime(new Date(NOON.getTime() + HOUR / 2));
-  await updateSettings(deps, id, { name: "新名字", schedule: "daily" });
+  await updateSettings(deps, id, { name: "新名字", schedule: "daily", recordCashFlows: true });
   expect(await read(id)).toMatchObject({
     name: "新名字",
     schedule: "daily",
     nextSyncAt: new Date(NOON.getTime() + 24 * HOUR),
   });
-  await updateSettings(deps, id, { name: "新名字", schedule: "manual" });
+  await updateSettings(deps, id, { name: "新名字", schedule: "manual", recordCashFlows: true });
   expect((await read(id)).nextSyncAt).toBeNull();
+});
+
+test("改了要不要记录出入金时，从头重算，只改名字时不用", async () => {
+  const { deps, connect, read, setPrice } = await setup();
+  const id = await connect("主账户");
+  await setPrice(1);
+  await recomputeStale(deps);
+  const settings = { name: "新名字", schedule: "default" as const };
+  await updateSettings(deps, id, { ...settings, recordCashFlows: true });
+  expect(await listAccounts(deps, "CNY")).toMatchObject([{ settling: false }]);
+  await updateSettings(deps, id, { ...settings, recordCashFlows: false });
+  expect(await read(id)).toMatchObject({ recordCashFlows: false });
+  // 重算完成之前，仍显示原来的金额。
+  const [stale] = await listAccounts(deps, "CNY");
+  expect(stale).toMatchObject({ settling: true });
+  expect(stale!.value.toString()).toBe("1050");
+  await recomputeStale(deps);
+  expect(await listAccounts(deps, "CNY")).toMatchObject([{ settling: false }]);
 });
 
 test("停用后不再安排更新，改频率也不会恢复，启用后马上更新", async () => {
   const { deps, connect, read } = await setup();
   const id = await connect("主账户");
   await setEnabled(deps, id, false);
-  await updateSettings(deps, id, { name: "主账户", schedule: "daily" });
+  await updateSettings(deps, id, { name: "主账户", schedule: "daily", recordCashFlows: true });
   expect(await read(id)).toMatchObject({ status: "disabled", nextSyncAt: null });
   await setEnabled(deps, id, true);
   expect(await read(id)).toMatchObject({ status: "active", nextSyncAt: new Date() });

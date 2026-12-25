@@ -14,7 +14,13 @@ import { formatDate } from "~/ui/format";
 import { Select } from "~/ui/select";
 import { TextField } from "~/ui/text-field";
 import { BackfillSection } from "./backfill-section";
-import { CredentialFields, FormError, scheduleOptions, WaitHint } from "./connect-dialog";
+import {
+  CredentialFields,
+  FormError,
+  RecordCashFlows,
+  scheduleOptions,
+  WaitHint,
+} from "./connect-dialog";
 import { createSubmit } from "./submit";
 
 interface Props {
@@ -71,6 +77,9 @@ export function SettingsDialog(props: Props) {
   const { pending, error, submit } = createSubmit();
   const [name, setName] = createSignal(untrack(() => props.source.name));
   const [schedule, setSchedule] = createSignal(untrack(() => props.source.schedule));
+  const [recordCashFlows, setRecordCashFlows] = createSignal(
+    untrack(() => props.source.recordCashFlows),
+  );
   const [confirming, setConfirming] = createSignal(false);
 
   const apply = async (action: () => Promise<void>) => {
@@ -116,7 +125,12 @@ export function SettingsDialog(props: Props) {
             event.preventDefault();
             void apply(() =>
               saveSourceSettings({
-                data: { accountId: accountId(), name: name(), schedule: schedule() },
+                data: {
+                  accountId: accountId(),
+                  name: name(),
+                  schedule: schedule(),
+                  recordCashFlows: recordCashFlows(),
+                },
               }),
             );
           }}
@@ -129,6 +143,7 @@ export function SettingsDialog(props: Props) {
               value={schedule()}
               onChange={setSchedule}
             />
+            <RecordCashFlows checked={recordCashFlows()} onChange={setRecordCashFlows} />
           </Show>
           <FormError message={error()} />
           <div>

@@ -31,7 +31,7 @@ import { connectAccount, findAccount, reconnectAccount, reusableInput } from "./
 const schedules = syncSchedule.enumValues;
 const accountId = z.number().int().positive();
 const name = z.string().trim().min(1).max(50);
-const settings = z.object({ name, schedule: z.enum(schedules) });
+const settings = z.object({ name, schedule: z.enum(schedules), recordCashFlows: z.boolean() });
 
 /** 列表里显示的连接方式，例如“API key”。 */
 function connectionOf({ auth }: PositionProvider) {
@@ -87,6 +87,7 @@ export const loadSources = createServerFn().handler(async () => {
         isManual: account.provider.auth.type === "none",
         status: account.status,
         schedule: account.schedule,
+        recordCashFlows: account.recordCashFlows,
         interval: account.interval,
         lastSuccessAt: account.lastSuccessAt?.toISOString(),
         lastError: account.lastError ?? undefined,
@@ -136,14 +137,14 @@ async function attempt(connect: () => Promise<ConnectResult>): Promise<ConnectRe
 /** 添加同一个平台的几个账户，成功的马上保存。返回每个账户的结果，顺序和 sources 一致。 */
 export const connectSources = createServerFn({ method: "POST" })
   .validator(
-    settings.pick({ schedule: true }).extend({
+    settings.omit({ name: true }).extend({
       providerId: z.string(),
       sources: z.array(z.object({ name, input })).min(1).max(100),
       /** 沿用这个账户的 API key。 */
       reuseFrom: accountId.optional(),
     }),
   )
-  .handler(({ data: { providerId, schedule, sources, reuseFrom } }) => {
+  .handler(({ data: { providerId, sources, reuseFrom, ...shared } }) => {
     const deps = getSyncDeps();
     const provider = deps.findProvider(providerId);
     const connect = async ({ name, input }: (typeof sources)[number]): Promise<ConnectResult> => {
@@ -153,13 +154,13 @@ export const connectSources = createServerFn({ method: "POST" })
         case "oauth": {
           const origin = publicOrigin(getRequest());
           return {
-            redirect: await startOAuth(deps, { origin, provider: providerId, name, schedule }),
+            redirect: await startOAuth(deps, { origin, provider: providerId, name, ...shared }),
           };
         }
         case "fields": {
-          const shared = reuseFrom && (await reusableInput(deps, provider, reuseFrom));
-          const credentials = { ...shared, ...input };
-          const connected = await connectAccount(deps, provider, { name, schedule }, credentials);
+          const reused = reuseFrom && (await reusableInput(deps, provider, reuseFrom));
+          const credentials = { ...reused, ...input };
+          const connected = await connectAccount(deps, provider, { name, ...shared }, credentials);
           getJobs().settleInBackground(connected);
           return { connected };
         }
@@ -243,6 +244,8 @@ export const saveSourceSettings = createServerFn({ method: "POST" })
   .validator(settings.extend({ accountId }))
   .handler(async ({ data: { accountId, ...values } }) => {
     await updateSettings(getSyncDeps(), accountId, values);
+    // 改了要不要记录出入金时要重算，不等下一轮。
+    void getJobs().refreshNewInstruments();
   });
 
 /** 设置账户的全部标签，还没有的顺便新建。 */

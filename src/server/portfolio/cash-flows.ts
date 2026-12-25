@@ -22,6 +22,7 @@ export interface CashFlowQuery {
 
 /**
  * 手动录入的投入和自动识别的出入金，新的在前，按当天的价格和汇率换算。
+ * 不记录出入金的账户只有手动录入的。
  * 合计只算投入和取出的钱，包含全部记录，不只是这一页。
  */
 export async function getCashFlows(
@@ -44,7 +45,13 @@ export async function getCashFlows(
     .from(cashFlows)
     .innerJoin(accounts, eq(accounts.id, cashFlows.accountId))
     // 归类过、但重算后不再有变化的记录金额为零。
-    .where(and(ne(cashFlows.amount, "0"), inScope(cashFlows.accountId, scope)))
+    .where(
+      and(
+        ne(cashFlows.amount, "0"),
+        eq(accounts.recordCashFlows, true),
+        inScope(cashFlows.accountId, scope),
+      ),
+    )
     // 最后按 id 排，时刻相同的记录顺序才固定，翻页时不会重复或漏掉。
     .orderBy(
       desc(cashFlows.date),

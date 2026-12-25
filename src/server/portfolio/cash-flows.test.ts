@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { expect, test } from "vite-plus/test";
-import { cashFlows, dailyValues, fxRates } from "../db/schema";
+import { accounts, cashFlows, contributions, dailyValues, fxRates } from "../db/schema";
 import { correctCashFlow, getCashFlows } from "./cash-flows";
 import { getOverview } from "./overview";
 import { getPerformance } from "./performance";
@@ -158,6 +158,60 @@ test("归类过、但重算后不再有变化的记录不显示", async () => {
   expect(kept).toMatchObject([{ amount: "0", category: "income" }]);
   const { flows } = await list(portfolio);
   expect(flows.map((flow) => flow.date)).toEqual(["2026-12-09", "2026-12-06"]);
+});
+
+test("不记录出入金的账户，划转不算投入也不算收益，投入以手动录入的为准", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const { db, deps } = portfolio;
+  const off = { recordCashFlows: false };
+  const exchange = await portfolio.connect("币安", "recorded", off);
+  const wallet = await portfolio.connect("钱包", "inferred", off);
+  await exchange.hold(at("2026-12-07"), [holding(usd, "1000")]);
+  await wallet.hold(at("2026-12-07"), [holding(usd, "100")]);
+  // 从币安转 300 到钱包，手续费 1 美元。
+  await exchange.record(at("2026-12-08", "09:00"), usd, "-300");
+  await exchange.hold(at("2026-12-08"), [holding(usd, "700")]);
+  await wallet.hold(at("2026-12-08"), [holding(usd, "399")]);
+  await db.insert(contributions).values({ date: "2026-01-01", amount: "900", currency: "USD" });
+  const recompute = async () => {
+    await exchange.recompute();
+    await wallet.recompute();
+  };
+  const read = async () => {
+    const query = { currency: "USD", range: "all" } as const;
+    const overview = present(await getOverview(db, deps.findProvider, query), { hidden: false });
+    if (overview.state === "empty") throw new Error("应该有数据");
+    const { performance, invested } = overview;
+    return {
+      netFlow: performance.netFlow,
+      gain: performance.gain,
+      invested: invested.invested,
+      total: invested.gain,
+      flows: (await list(portfolio)).flows.map(({ source, amount }) => [source, amount]),
+    };
+  };
+  await recompute();
+  const manualOnly = {
+    netFlow: "0",
+    gain: "0",
+    invested: "900",
+    total: "199",
+    flows: [["manual", "900"]],
+  };
+  expect(await read()).toEqual(manualOnly);
+
+  // 打开后恢复自动识别，再关掉时，更正成投入的也不算。
+  await db.update(accounts).set({ recordCashFlows: true });
+  await recompute();
+  expect(await read()).toMatchObject({ netFlow: "-1", invested: "899" });
+  await correctCashFlow(deps, { accountId: wallet.id, date: "2026-12-07" }, "transfer");
+  expect(await read()).toMatchObject({ invested: "999" });
+  await db.update(accounts).set(off);
+  await recompute();
+  expect(await read()).toEqual(manualOnly);
+  await db.update(accounts).set({ recordCashFlows: true });
+  await recompute();
+  expect(await read()).toMatchObject({ invested: "999" });
 });
 
 test("和后台重算同时进行时不会互相卡住", async () => {

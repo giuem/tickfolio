@@ -69,6 +69,11 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
     const { opening, states } = await loadStates(tx, accountId, from, to);
     const provider = deps.findProvider(account.providerId);
     const hasRecords = provider.fetchCashFlows !== undefined;
+    // 不记录出入金时，原来算投入的都当作已有资产，保存的归类不变，重新打开后可以恢复。
+    // 仍然要读平台记录，否则充值和提现会变成收益。
+    const { recordCashFlows } = account;
+    const effective = (category: FlowCategory): FlowCategory =>
+      category === "transfer" && !recordCashFlows ? "existing" : category;
     const recorded = hasRecords ? await loadRecords(tx, accountId) : [];
     const ids = new Set(recorded.map((flow) => flow.instrumentId));
     for (const state of [opening, ...states.values()]) {
@@ -87,7 +92,7 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
       );
     const recordedAs = (category: FlowCategory) =>
       assignToDays(
-        recorded.filter((flow) => flow.category === category),
+        recorded.filter((flow) => effective(flow.category) === category),
         opening,
         states,
         market,
@@ -102,8 +107,8 @@ export async function recomputeAccount(deps: RecomputeDeps, accountId: number, r
         ? { transfer: recordedAs("transfer"), existing: recordedAs("existing") }
         : undefined,
       // 手动录入的是已经有的资产，投入由用户另外录。
-      inferredAs: provider.auth.type === "none" ? "existing" : "transfer",
-      categories: new Map(overrides.map((row) => [row.day, row.category])),
+      inferredAs: provider.auth.type === "none" ? "existing" : effective("transfer"),
+      categories: new Map(overrides.map((row) => [row.day, effective(row.category)])),
     });
 
     const values = rows.flatMap(({ day, instrumentId, groupKey, ...amounts }) =>
