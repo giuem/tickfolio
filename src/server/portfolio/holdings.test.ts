@@ -5,6 +5,7 @@ import { backfills, cashFlows, fxRates, instruments, splits } from "../db/schema
 import { Decimal } from "../decimal";
 import type { InstrumentRef, ProviderPosition } from "../providers/types";
 import { DISPLAY_CURRENCIES, type DisplayCurrency } from "./calculate";
+import { DIMENSIONS } from "./dimensions";
 import { getHoldings, withoutQuantities } from "./holdings";
 import { getOverview } from "./overview";
 import { getPerformance } from "./performance";
@@ -142,7 +143,7 @@ test("总览、持仓和各分组的合计完全一致", async () => {
       expect(
         Decimal.sum(...listed, others.gain, ...unassigned.map((part) => part.gain)).toString(),
       ).toBe(gain.toString());
-      for (const field of ["category", "account"] as const) {
+      for (const field of DIMENSIONS) {
         for (const [index, { label, share }] of groups[field].entries()) {
           const series = overview.allocation[field][index]!;
           expect(series.label).toBe(label);
@@ -153,7 +154,7 @@ test("总览、持仓和各分组的合计完全一致", async () => {
       expect(Decimal.sum(invested.invested, invested.existing, invested.gain).toString()).toBe(
         all.closing,
       );
-      for (const field of ["category", "account"] as const) {
+      for (const field of DIMENSIONS) {
         expect(sum(overview.groups[field], (group) => group.value)).toBe(all.closing);
       }
     }
@@ -340,11 +341,11 @@ test("DeFi 仓位合成一行，列出代币和负债，不和钱包里的同一
       // 昨天的净值是 13000。
       dayRate: "0.046154",
     },
-    { name: "USDC", category: "现金", value: "500", legs: [] },
+    { name: "USDC", category: "稳定币", value: "500", legs: [] },
   ]);
   expect(groups.category.map(({ label, value }) => `${label} ${value}`)).toEqual([
     "DeFi 13600",
-    "现金 500",
+    "稳定币 500",
   ]);
 });
 
@@ -533,4 +534,44 @@ test("从零开始的账户，第一笔入金算投入，不算期初，之前�
     existing: "100",
     incompleteBefore: "2026-12-10",
   });
+});
+
+test("按币种和资产看分布，稳定币算美元，仓位里的代币算进同一资产", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const [broker, wallet] = [await portfolio.connect("长桥"), await portfolio.connect("钱包")];
+  await broker.hold(at("2026-12-10"), [
+    holding(apple, "10"),
+    holding(tencent, "39"),
+    holding(hkd, "780"),
+    holding(usd, "50"),
+  ]);
+  await wallet.hold(at("2026-12-10"), [
+    holding(ether, "2"),
+    holding(usdc, "300"),
+    inPool(holding(ether, "1"), "Aave V3"),
+    inPool(holding(usdc, "-200"), "Aave V3"),
+    ...["A", "B"].map((symbol) => holding(coin(symbol), "1")),
+  ]);
+  await portfolio.setPrices(apple, { "2026-12-10": "200" });
+  await portfolio.setPrices(tencent, { "2026-12-10": "100" });
+  await portfolio.setPrices(ether, { "2026-12-10": "3000" });
+  await portfolio.setPrices(usdc, { "2026-12-10": "1" });
+  await portfolio.setPrices(coin("A"), { "2026-12-10": "30" });
+  await portfolio.setPrices(coin("B"), { "2026-12-10": "20" });
+  await broker.recompute();
+  await wallet.recompute();
+  const { groups } = await readText(portfolio);
+  const text = (field: "currency" | "asset") =>
+    groups[field].map(({ label, value }) => `${label} ${value}`);
+  expect(text("currency")).toEqual(["加密货币 9050", "美元 2150", "港元 600"]);
+  expect(text("asset")).toEqual([
+    "ETH 9000",
+    "苹果 2000",
+    "腾讯控股 500",
+    // 存着 300，借了 200。港元现金也是 100，次序不固定。
+    expect.stringMatching(/ 100$/),
+    expect.stringMatching(/ 100$/),
+    "美元现金 50",
+    "其他 50",
+  ]);
 });

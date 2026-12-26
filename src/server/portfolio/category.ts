@@ -1,6 +1,6 @@
 import type { instruments } from "../db/schema";
 
-/** 与美元等价的代币，按现金展示。 */
+/** 与美元等价的代币。它们有发行方的风险，所以和银行、券商里的现金分开。 */
 const STABLECOINS = new Set(
   "USDT USDC DAI USDS USDE FDUSD TUSD PYUSD BUSD USDP GUSD USDD RLUSD USD1 USDGO".split(" "),
 );
@@ -17,8 +17,11 @@ export type Category =
   | "基金"
   | "加密货币"
   | "DeFi"
+  | "稳定币"
   | "现金"
   | "其他";
+
+export const isStablecoin = (symbol: string) => STABLECOINS.has(symbol.toUpperCase());
 
 type Instrument = Pick<typeof instruments.$inferSelect, "market" | "symbol"> & { kind: string };
 
@@ -34,7 +37,7 @@ export function categoryOf({ kind, market, symbol }: Instrument, inDefi: boolean
     case "option":
       return "期权";
     case "crypto":
-      return STABLECOINS.has(symbol.toUpperCase()) ? "现金" : "加密货币";
+      return isStablecoin(symbol) ? "稳定币" : "加密货币";
     case "cash":
       return "现金";
     default:

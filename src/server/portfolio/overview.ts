@@ -120,8 +120,13 @@ export function getOverview(
         ),
       },
       monthly: await getMonthly(tx, performanceSince(days, monthsFrom).points),
-      groups: { category: groups.category.map(toShare), account: groups.account.map(toShare) },
-      /** 走势图那段时间里，各类别和各平台的占比怎么变化。 */
+      groups: {
+        category: groups.category.map(toShare),
+        account: groups.account.map(toShare),
+        currency: groups.currency.map(toShare),
+        asset: groups.asset.map(toShare),
+      },
+      /** 走势图那段时间里，各组的占比怎么变化。 */
       allocation: await getAllocation(
         tx,
         currency,

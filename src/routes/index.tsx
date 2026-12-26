@@ -438,12 +438,20 @@ function Monthly(props: { monthly: Overview["monthly"] }) {
 const dimensions = [
   { value: "category", label: "类别" },
   { value: "account", label: "平台" },
+  { value: "currency", label: "币种" },
+  { value: "asset", label: "资产" },
 ] as const;
 
 const moments = [
   { value: "now", label: "现在" },
   { value: "history", label: "历史" },
 ] as const;
+
+/** 归到哪一组不明显时，在下面说明。 */
+const notes: Partial<Record<keyof Overview["groups"], string>> = {
+  currency: "股票和基金按计价货币算，稳定币算美元。",
+  asset: "几个账户和 DeFi 仓位里的同一资产算在一起，借来的要减掉。",
+};
 
 /** 现在的分布，或者所选时间范围里占比的变化。 */
 function Distribution(props: { groups: Overview["groups"]; allocation: Overview["allocation"] }) {
@@ -474,6 +482,9 @@ function Distribution(props: { groups: Overview["groups"]; allocation: Overview[
               <ShareBar items={items()} />
             </div>
             <ShareLegend items={items()} />
+            <Show when={notes[dimension()]}>
+              {(note) => <p class="mt-2 text-caption text-muted">{note()}</p>}
+            </Show>
           </>
         }
       >

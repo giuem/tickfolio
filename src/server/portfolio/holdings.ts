@@ -6,6 +6,7 @@ import { Decimal } from "../decimal";
 import { expectedPriceDay } from "../prices/sessions";
 import { type DisplayCurrency, placeKey } from "./calculate";
 import { categoryOf } from "./category";
+import { type Dimension, groupKeys, groupLabel, OTHER, TOP_ASSETS } from "./dimensions";
 import { loadIncomes, splitUnassigned } from "./incomes";
 import { MarketData } from "./market-data";
 import { getPeriod, type Period } from "./performance";
@@ -350,17 +351,28 @@ export async function getHoldings(
     return { count: small.length, value: Decimal.sum(0, ...small.map(({ value }) => value)) };
   };
 
-  const groupBy = (field: "category" | "account") => {
-    const members = Map.groupBy(lots, ({ accountId, instrument, group }) =>
-      field === "account" ? String(accountId) : categoryOf(instrument, group !== null),
-    );
-    return [...members]
-      .map(([key, items]) => ({
-        key,
-        label: field === "account" ? accountName.get(Number(key))! : key,
-        ...describe(items),
-      }))
-      .toSorted((a, b) => b.value.cmp(a.value));
+  const names = {
+    account: accountName,
+    asset: new Map(lots.map(({ instrument }) => [instrument.id, instrument])),
+  };
+  const groupBy = (dimension: Dimension) => {
+    const keyOfLot = ({ accountId, instrument, group }: Lot) =>
+      groupKeys[dimension]({ accountId, instrument, inDefi: group !== null });
+    const found = [...Map.groupBy(lots, keyOfLot)].map(([key, items]) => ({
+      key,
+      items,
+      ...describe(items),
+    }));
+    const sorted = found.toSorted((a, b) => b.value.cmp(a.value));
+    const rest = dimension === "asset" ? sorted.splice(TOP_ASSETS) : [];
+    if (rest.length > 0) {
+      const items = rest.flatMap((group) => group.items);
+      sorted.push({ key: OTHER, items, ...describe(items) });
+    }
+    return sorted.map(({ items: _items, ...group }) => ({
+      ...group,
+      label: groupLabel(dimension, group.key, names),
+    }));
   };
 
   /** 今天涨跌金额最大的几项。几个账户都有的同一资产合并成一项。 */
@@ -401,7 +413,12 @@ export async function getHoldings(
     assets,
     merged,
     dust: { assets: dustOf(assets), merged: dustOf(merged) },
-    groups: { category: groupBy("category"), account: groupBy("account") },
+    groups: {
+      category: groupBy("category"),
+      account: groupBy("account"),
+      currency: groupBy("currency"),
+      asset: groupBy("asset"),
+    },
     /** 不属于任何现有持仓的收益，加上各分组才等于总收益。 */
     leftover: {
       total: gainsOf([...cleared, ...unassigned]),
