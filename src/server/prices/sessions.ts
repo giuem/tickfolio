@@ -25,6 +25,14 @@ function at(market: Market, date: string, time: "open" | "close") {
 
 export const sessionClose = (market: Market, date: string) => at(market, date, "close");
 
+/** 正在常规交易时段时，返回今天开盘的时间。不知道节假日，那天会当成在交易。 */
+export function openedAt(market: Market, now: Date) {
+  const date = sessionDate(market, now);
+  const open = at(market, date, "open");
+  const isOpen = !isWeekend(date) && now >= open && now < at(market, date, "close");
+  return isOpen ? open : undefined;
+}
+
 /** 某一时刻在交易所当地的日期。 */
 export function sessionDate(market: Market, moment: Date) {
   const instant = Temporal.Instant.fromEpochMilliseconds(moment.getTime());

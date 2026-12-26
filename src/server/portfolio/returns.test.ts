@@ -552,6 +552,34 @@ test("和平台总额相差超过 1% 时提醒", async () => {
   expect(await check("1200")).toEqual(["key 带有交易权限", expect.stringContaining("$1,200")]);
 });
 
+test("持有美股时，只在常规交易时段和平台总额核对", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { db, createAccount, setPrices, idOf } = await setup("2026-12-08");
+  const account = await createAccount();
+  await account.hold(noon("2026-12-08"), [[apple, "10"]]);
+  await setPrices(apple, { "2026-12-08": "100" });
+  const instrumentId = await idOf(apple);
+  const latest = { instrumentId, price: "100", currency: "USD", source: "test", isLatest: true };
+  const check = async (now: string, pricedAt: string) => {
+    vi.setSystemTime(new Date(now));
+    await db.delete(prices).where(eq(prices.isLatest, true));
+    await db.insert(prices).values({ ...latest, date: "2026-12-08", asOf: new Date(pricedAt) });
+    await account.recompute();
+    await db.update(accounts).set({ reportedTotal: "980", reportedCurrency: "USD", warnings: [] });
+    await reconcile(db, account.id);
+    return (await db.select().from(accounts))[0]!.warnings;
+  };
+  const mismatch = [expect.stringContaining("$980")];
+  // 纽约时间 10:00，在盘中。
+  expect(await check("2026-12-08T15:00:00Z", "2026-12-08T14:50:00Z")).toEqual(mismatch);
+  // 盘前和盘后。
+  expect(await check("2026-12-08T14:00:00Z", "2026-12-07T21:00:00Z")).toEqual([]);
+  expect(await check("2026-12-08T21:30:00Z", "2026-12-08T21:00:00Z")).toEqual([]);
+  // 周六，以及圣诞节。
+  expect(await check("2026-12-12T15:00:00Z", "2026-12-11T21:00:00Z")).toEqual([]);
+  expect(await check("2026-12-25T15:00:00Z", "2026-12-24T21:00:00Z")).toEqual([]);
+});
+
 test("清仓后资产归零，账户差额行只在需要时出现", async () => {
   const { db, createAccount, setPrices } = await setup("2026-12-10");
   const account = await createAccount();

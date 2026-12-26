@@ -1,9 +1,10 @@
-import { and, desc, eq, sum } from "drizzle-orm";
+import { and, desc, eq, max, sum } from "drizzle-orm";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts, dailyValues, positions, snapshots } from "../db/schema";
+import { accounts, dailyValues, instruments, positions, prices, snapshots } from "../db/schema";
 import { formatMoney } from "../../ui/format";
 import { Decimal } from "../decimal";
+import { openedAt } from "../prices/sessions";
 import { MarketData } from "./market-data";
 
 const TOLERANCE = 0.01;
@@ -41,12 +42,35 @@ export async function reconcile(db: Database, accountId: number) {
   const difference = computed.minus(reported).abs();
   // 连续核对几次时，只保留最后一次的结果。
   const warnings = account.warnings.filter((warning) => !warning.startsWith(MISMATCH));
-  if (difference.gt(NEGLIGIBLE) && difference.gt(reported.abs().times(TOLERANCE))) {
+  const isOff = difference.gt(NEGLIGIBLE) && difference.gt(reported.abs().times(TOLERANCE));
+  if (isOff && (isReport || (await isComparable(db, snapshot.id)))) {
     const warning = `${MISMATCH} ${dollars(reported)}，这里算出 ${dollars(computed)}，可能有子账户或资产没有统计到。`;
     console.warn(`账户 ${accountId} 的总额和平台不一致`, warning);
     warnings.push(warning);
   }
   await db.update(accounts).set({ warnings }).where(eq(accounts.id, accountId));
+}
+
+/**
+ * 美股在盘前、盘后、夜盘和周末也有成交，长桥的总资产按这些价格算，这里用的是收盘价，不能比。
+ * 所以持有美股时只在常规交易时段核对。节假日没有当天的价格，也不核对。
+ */
+async function isComparable(db: Database, snapshotId: number) {
+  const [held] = await db
+    .select({ id: max(instruments.id), pricedAt: max(prices.asOf) })
+    .from(positions)
+    .innerJoin(instruments, eq(instruments.id, positions.instrumentId))
+    .leftJoin(prices, and(eq(prices.instrumentId, instruments.id), eq(prices.isLatest, true)))
+    .where(
+      and(
+        eq(positions.snapshotId, snapshotId),
+        eq(instruments.kind, "stock"),
+        eq(instruments.market, "US"),
+      ),
+    );
+  if (!held?.id) return true;
+  const open = openedAt("US", new Date());
+  return open !== undefined && held.pricedAt !== null && held.pricedAt >= open;
 }
 
 async function valueOfDay(db: Database, accountId: number, day: string) {
