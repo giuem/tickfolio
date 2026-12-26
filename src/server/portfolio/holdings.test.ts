@@ -175,7 +175,7 @@ test("今日涨跌只算昨天就持有的部分，几个账户里的同一资�
   await portfolio.setPrices(tesla, { "2026-12-10": "300" });
   await first.recompute();
   await second.recompute();
-  const { assets, movers, total } = await readText(portfolio);
+  const { assets, merged, movers, total } = await readText(portfolio);
   expect(assets.map(({ name, accountName, dayRate }) => [name, accountName, dayRate])).toEqual([
     ["苹果", "乙", "0.1"],
     ["美元现金", "甲", "0"],
@@ -183,6 +183,36 @@ test("今日涨跌只算昨天就持有的部分，几个账户里的同一资�
     ["特斯拉", "甲", null],
   ]);
   expect(movers).toEqual([{ name: "苹果", dayGain: "400", dayRate: "0.1" }]);
+  // 按类别看时，几个账户里的同一资产合并成一行。
+  expect(
+    merged.map(({ name, accountName, quantity, value, dayRate, gain }) => ({
+      name,
+      accountName,
+      quantity,
+      value,
+      dayRate,
+      gain,
+    })),
+  ).toEqual([
+    // 从 12 月 9 日的 100 涨到 110，昨天持有 40 股。
+    {
+      name: "苹果",
+      accountName: "乙、甲",
+      quantity: "50",
+      value: "5500",
+      dayRate: "0.1",
+      gain: "400",
+    },
+    {
+      name: "美元现金",
+      accountName: "甲",
+      quantity: "2400",
+      value: "2400",
+      dayRate: "0",
+      gain: "0",
+    },
+    { name: "特斯拉", accountName: "甲", quantity: "5", value: "1500", dayRate: null, gain: "0" },
+  ]);
   expect(total.dayRate).toBe("0.044444");
 });
 
@@ -276,8 +306,8 @@ test("不到 1 美元的算小额资产，没有价格的和存借相抵的仓�
     const { assets, dust } = await read(portfolio, currency);
     const small = assets.filter((asset) => asset.isDust);
     expect(small.map(({ name }) => name).toSorted()).toEqual(["ETH", "Lido", "港元现金"]);
-    expect(dust.count).toBe(3);
-    expect(dust.value.toString()).toBe(sum(small, (asset) => asset.value));
+    expect(dust.assets.count).toBe(3);
+    expect(dust.assets.value.toString()).toBe(sum(small, (asset) => asset.value));
   }
 });
 

@@ -25,6 +25,7 @@ import { TagLabel } from "~/ui/tag-label";
 import { toneClass } from "~/ui/tone";
 import { type Column, Table } from "~/ui/table";
 import { ValueChart } from "~/ui/value-chart";
+import { ranges } from "./-overview/ranges";
 import { TagFilter } from "./-tags/tag-filter";
 import { tagSchema } from "./-tags/tag-schema";
 
@@ -51,15 +52,6 @@ export const Route = createFileRoute("/")({
   loader: ({ deps }) => loadOverview({ data: deps }),
   component: OverviewPage,
 });
-
-const ranges = [
-  { value: "1w", label: "1 周" },
-  { value: "1m", label: "1 月" },
-  { value: "3m", label: "3 月" },
-  { value: "ytd", label: "今年" },
-  { value: "1y", label: "1 年" },
-  { value: "all", label: "全部" },
-] as const;
 
 /** “3 月收益”会被当成三月份的，所以写成“近 3 个月”。 */
 const rangeNames: Record<Range, string> = {

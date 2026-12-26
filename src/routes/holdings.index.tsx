@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate, useRouter } from "@tanstack/solid-router";
+import { Link, createFileRoute, useNavigate, useRouter } from "@tanstack/solid-router";
 import { createServerFn } from "@tanstack/solid-start";
 import type { JSX } from "@solidjs/web";
 import { For, Show, createSignal } from "solid-js";
@@ -12,14 +12,17 @@ import { readConsistently } from "~/server/portfolio/read";
 import { resolveTag } from "~/server/portfolio/scope";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { Checkbox } from "~/ui/checkbox";
-import { DisplayScope, useDisplay } from "~/ui/display";
+import { DisplayScope } from "~/ui/display";
 import { serializeHideDust } from "~/ui/display-cookie";
 import { EmptyPage } from "~/ui/empty-page";
 import { formatDate, formatRounded } from "~/ui/format";
 import { Money } from "~/ui/money";
 import { Percent } from "~/ui/percent";
+import { Quantity } from "~/ui/quantity";
 import { Segmented } from "~/ui/segmented";
-import { type Column, Table } from "~/ui/table";
+import { SearchField } from "~/ui/search-field";
+import { type Column, type Sorting, Table } from "~/ui/table";
+import { SORT_KEYS, type SortKey, matchesSearch, sortRows } from "./-holdings/rows";
 import { TagFilter } from "./-tags/tag-filter";
 import { tagSchema } from "./-tags/tag-schema";
 
@@ -41,12 +44,15 @@ const loadHoldings = createServerFn({ method: "GET" })
 const groupings = [
   { value: "category", label: "类别" },
   { value: "account", label: "平台" },
+  { value: "none", label: "不分组" },
 ] as const;
 type Grouping = (typeof groupings)[number]["value"];
 
-export const Route = createFileRoute("/holdings")({
+export const Route = createFileRoute("/holdings/")({
   validateSearch: z.object({
-    by: z.enum(["category", "account"]).optional().catch(undefined),
+    by: z.enum(["category", "account", "none"]).optional().catch(undefined),
+    sort: z.enum(SORT_KEYS).optional().catch(undefined),
+    asc: z.boolean().optional().catch(undefined),
     tag: tagSchema.catch(undefined),
   }),
   loaderDeps: ({ search }) => ({ tag: search.tag }),
@@ -69,11 +75,11 @@ interface Leftover {
 interface Group {
   key: string;
   label: string;
-  /** “其他收益”没有金额和占比。 */
+  /** “其他收益”没有金额和占比。搜索时只列出一部分，都不写合计。 */
   value?: string;
   share?: string;
-  dayGain: string;
-  gain: string;
+  dayGain?: string;
+  gain?: string;
   rows: (Asset | Leftover)[];
 }
 
@@ -117,18 +123,36 @@ function Content(props: { holdings: Holdings; hideDust: boolean }) {
     void router.invalidate();
   };
   const by = (): Grouping => search().by ?? "category";
+  const sorting = (): Sorting & { by: SortKey } => ({
+    by: search().sort ?? "value",
+    ascending: search().asc ?? false,
+  });
+  const [query, setQuery] = createSignal("");
   const columns = createColumns(by);
-  const groups = (): Group[] => [
-    ...props.holdings.groups[by()]
-      .map((group) => ({
-        ...group,
-        rows: props.holdings.assets.filter(
-          (asset) => asset[by()] === group.key && !(hideDust() && asset.isDust),
-        ),
-      }))
-      .filter((group) => group.rows.length > 0),
-    ...leftoverGroup(props.holdings.leftover),
-  ];
+  /** 只有按平台看时，才把几个账户里的同一资产分开列。 */
+  const listed = () => (by() === "account" ? "assets" : "merged");
+  const dust = () => props.holdings.dust[listed()];
+  const groups = (): Group[] => {
+    const words = query().trim();
+    const rows = sortRows(
+      props.holdings[listed()].filter(
+        // 搜索时小额资产也要能找到。
+        (asset) => (words ? matchesSearch(asset, words) : !(hideDust() && asset.isDust)),
+      ),
+      sorting(),
+    );
+    const grouping = by();
+    const found: Group[] =
+      grouping === "none"
+        ? [{ key: "all", label: "全部资产", ...props.holdings.total, rows }]
+        : props.holdings.groups[grouping].map((group) => ({
+            ...group,
+            rows: rows.filter((asset) => asset[grouping] === group.key),
+          }));
+    const shown = found.filter((group) => group.rows.length > 0);
+    if (words) return shown.map(({ key, label, rows: members }) => ({ key, label, rows: members }));
+    return [...shown, ...leftoverGroup(props.holdings.leftover)];
+  };
 
   return (
     <>
@@ -136,23 +160,26 @@ function Content(props: { holdings: Holdings; hideDust: boolean }) {
         <h1 class="text-title font-semibold">
           持仓{" "}
           <span class="font-normal text-muted">
-            {props.holdings.assets.length} 项，共{" "}
+            {props.holdings[listed()].length} 项，共{" "}
             <Money value={props.holdings.total.value} cents="normal" />
           </span>
         </h1>
-        <Segmented
-          label="分组方式"
-          options={groupings}
-          value={by()}
-          onChange={(value) =>
-            navigate({
-              to: "/holdings",
-              search: { ...search(), by: value },
-              replace: true,
-              resetScroll: false,
-            })
-          }
-        />
+        <div class="flex flex-wrap items-center gap-2 max-sm:w-full">
+          <SearchField label="搜索名称或代码" value={query()} onChange={setQuery} />
+          <Segmented
+            label="分组方式"
+            options={groupings}
+            value={by()}
+            onChange={(value) =>
+              navigate({
+                to: "/holdings",
+                search: { ...search(), by: value },
+                replace: true,
+                resetScroll: false,
+              })
+            }
+          />
+        </div>
       </div>
       <Show when={props.holdings.since}>
         {(since) => (
@@ -162,15 +189,15 @@ function Content(props: { holdings: Holdings; hideDust: boolean }) {
           </p>
         )}
       </Show>
-      <Show when={props.holdings.dust.count > 0}>
+      <Show when={dust().count > 0}>
         <div class="mt-1 w-fit text-caption text-muted">
           <Checkbox
             checked={hideDust()}
             onChange={changeHideDust}
             label={
               <>
-                隐藏不到 1 美元的资产（{props.holdings.dust.count} 项，共{" "}
-                <Money value={props.holdings.dust.value} cents="normal" />
+                隐藏不到 1 美元的资产（{dust().count} 项，共{" "}
+                <Money value={dust().value} cents="normal" />
                 ，仍计入合计）
               </>
             }
@@ -178,7 +205,28 @@ function Content(props: { holdings: Holdings; hideDust: boolean }) {
         </div>
       </Show>
       <div class="mt-4">
-        <Table label="持仓" columns={columns} groups={groups()} rowKey={(row) => row.key} />
+        <Table
+          label="持仓"
+          columns={columns}
+          groups={groups()}
+          rowKey={(row) => row.key}
+          sorting={sorting()}
+          onSort={({ by: key, ascending }) =>
+            navigate({
+              to: "/holdings",
+              search: {
+                ...search(),
+                sort: key === "value" ? undefined : (key as SortKey),
+                asc: ascending || undefined,
+              },
+              replace: true,
+              resetScroll: false,
+            })
+          }
+        />
+        <Show when={groups().length === 0}>
+          <p class="mt-3 text-muted">没有找到“{query().trim()}”。</p>
+        </Show>
       </div>
     </>
   );
@@ -213,19 +261,10 @@ function leftoverGroup({ total, cleared, unassigned }: Holdings["leftover"]): Gr
   return rows.length > 0 ? [{ key: "leftover", label: "其他收益", ...total, rows }] : [];
 }
 
-const Nothing = () => <span class="text-muted">—</span>;
+/** 有详情页的资产。 */
+const linkedId = (row: Asset | Leftover) => "legs" in row && row.instrumentId;
 
-/** 隐藏时数量还没有从页面数据里去掉，所以这里也要判断。 */
-function Quantity(props: { value: string | null }) {
-  const display = useDisplay();
-  return (
-    <Show when={!display.hidden()} fallback="••••">
-      <Show when={props.value} fallback={<Nothing />}>
-        {(value) => formatRounded(value())}
-      </Show>
-    </Show>
-  );
-}
+const Nothing = () => <span class="text-muted">—</span>;
 
 const priceText = ({ value, currency }: NonNullable<Asset["price"]>) =>
   `${formatRounded(value)} ${currency}`;
@@ -258,7 +297,18 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
     header: "资产",
     cell: (row) => (
       <>
-        {row().name}
+        <Show when={linkedId(row())} fallback={row().name}>
+          {(id) => (
+            <Link
+              to="/holdings/$instrumentId"
+              params={{ instrumentId: String(id()) }}
+              search={({ tag }: { tag?: number }) => (tag ? { tag } : {})}
+              class="hover:text-accent hover:underline"
+            >
+              {row().name}
+            </Link>
+          )}
+        </Show>
         <span class="block text-caption text-muted">
           <Show when={asAsset(row())} fallback={(row() as Leftover).detail}>
             {(asset) => <Detail asset={asset()} by={by()} />}
@@ -299,6 +349,7 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
   },
   {
     header: "金额",
+    sort: "value",
     numeric: true,
     cell: (row) => (
       <Show when={asPriced(row())} fallback={<Nothing />}>
@@ -328,6 +379,7 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
   },
   {
     header: "今日",
+    sort: "day",
     numeric: true,
     cell: (row) => (
       <Show
@@ -341,20 +393,29 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
         )}
       </Show>
     ),
-    group: (group) => <Money value={group().dayGain} signed colored cents="normal" />,
+    group: (group) => (
+      <Show when={group().dayGain}>
+        {(value) => <Money value={value()} signed colored cents="normal" />}
+      </Show>
+    ),
   },
   {
     header: "累计收益",
+    sort: "gain",
     numeric: true,
     hideNarrow: true,
     cell: (row) => <Money value={row().gain} signed colored cents="normal" />,
-    group: (group) => <Money value={group().gain} signed colored cents="normal" />,
+    group: (group) => (
+      <Show when={group().gain}>
+        {(value) => <Money value={value()} signed colored cents="normal" />}
+      </Show>
+    ),
   },
 ];
 
 /** 名称下面的小字：代码、所在平台或类别，以及估值需要说明的地方。 */
 function Detail(props: { asset: Asset; by: Grouping }) {
-  const place = () => (props.by === "category" ? props.asset.accountName : props.asset.category);
+  const place = () => (props.by === "account" ? props.asset.category : props.asset.accountName);
   const note = () => {
     const { note } = props.asset;
     switch (note?.kind) {

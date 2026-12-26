@@ -11,12 +11,13 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CashFlowsRouteImport } from './routes/cash-flows'
-import { Route as HoldingsRouteImport } from './routes/holdings'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogoutRouteImport } from './routes/logout'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as DevUiRouteImport } from './routes/dev.ui'
+import { Route as HoldingsIndexRouteImport } from './routes/holdings.index'
+import { Route as HoldingsInstrumentIdRouteImport } from './routes/holdings.$instrumentId'
 import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as SettingsJobsRouteImport } from './routes/settings.jobs'
@@ -31,11 +32,6 @@ const IndexRoute = IndexRouteImport.update({
 const CashFlowsRoute = CashFlowsRouteImport.update({
   id: '/cash-flows',
   path: '/cash-flows',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const HoldingsRoute = HoldingsRouteImport.update({
-  id: '/holdings',
-  path: '/holdings',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -61,6 +57,16 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
 const DevUiRoute = DevUiRouteImport.update({
   id: '/dev/ui',
   path: '/dev/ui',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HoldingsIndexRoute = HoldingsIndexRouteImport.update({
+  id: '/holdings/',
+  path: '/holdings/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HoldingsInstrumentIdRoute = HoldingsInstrumentIdRouteImport.update({
+  id: '/holdings/$instrumentId',
+  path: '/holdings/$instrumentId',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OauthCallbackRoute = OauthCallbackRouteImport.update({
@@ -92,30 +98,32 @@ const SourcesAccountIdRoute = SourcesAccountIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
-  '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
+  '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/settings/jobs': typeof SettingsJobsRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/holdings/': typeof HoldingsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/sources/': typeof SourcesIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
-  '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
+  '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/settings/jobs': typeof SettingsJobsRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/holdings': typeof HoldingsIndexRoute
   '/settings': typeof SettingsIndexRoute
   '/sources': typeof SourcesIndexRoute
 }
@@ -123,15 +131,16 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
-  '/holdings': typeof HoldingsRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/dev/ui': typeof DevUiRoute
+  '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/settings/jobs': typeof SettingsJobsRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
+  '/holdings/': typeof HoldingsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/sources/': typeof SourcesIndexRoute
 }
@@ -140,45 +149,48 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/cash-flows'
-    | '/holdings'
     | '/login'
     | '/logout'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
+    | '/holdings/$instrumentId'
     | '/oauth/callback'
     | '/settings/jobs'
     | '/sources/$accountId'
+    | '/holdings/'
     | '/settings/'
     | '/sources/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/cash-flows'
-    | '/holdings'
     | '/login'
     | '/logout'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
+    | '/holdings/$instrumentId'
     | '/oauth/callback'
     | '/settings/jobs'
     | '/sources/$accountId'
+    | '/holdings'
     | '/settings'
     | '/sources'
   id:
     | '__root__'
     | '/'
     | '/cash-flows'
-    | '/holdings'
     | '/login'
     | '/logout'
     | '/setup'
     | '/api/health'
     | '/dev/ui'
+    | '/holdings/$instrumentId'
     | '/oauth/callback'
     | '/settings/jobs'
     | '/sources/$accountId'
+    | '/holdings/'
     | '/settings/'
     | '/sources/'
   fileRoutesById: FileRoutesById
@@ -186,15 +198,16 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CashFlowsRoute: typeof CashFlowsRoute
-  HoldingsRoute: typeof HoldingsRoute
   LoginRoute: typeof LoginRoute
   LogoutRoute: typeof LogoutRoute
   SetupRoute: typeof SetupRoute
   ApiHealthRoute: typeof ApiHealthRoute
   DevUiRoute: typeof DevUiRoute
+  HoldingsInstrumentIdRoute: typeof HoldingsInstrumentIdRoute
   OauthCallbackRoute: typeof OauthCallbackRoute
   SettingsJobsRoute: typeof SettingsJobsRoute
   SourcesAccountIdRoute: typeof SourcesAccountIdRoute
+  HoldingsIndexRoute: typeof HoldingsIndexRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
   SourcesIndexRoute: typeof SourcesIndexRoute
 }
@@ -213,13 +226,6 @@ declare module '@tanstack/solid-router' {
       path: '/cash-flows'
       fullPath: '/cash-flows'
       preLoaderRoute: typeof CashFlowsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/holdings': {
-      id: '/holdings'
-      path: '/holdings'
-      fullPath: '/holdings'
-      preLoaderRoute: typeof HoldingsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -255,6 +261,20 @@ declare module '@tanstack/solid-router' {
       path: '/dev/ui'
       fullPath: '/dev/ui'
       preLoaderRoute: typeof DevUiRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/holdings/': {
+      id: '/holdings/'
+      path: '/holdings'
+      fullPath: '/holdings/'
+      preLoaderRoute: typeof HoldingsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/holdings/$instrumentId': {
+      id: '/holdings/$instrumentId'
+      path: '/holdings/$instrumentId'
+      fullPath: '/holdings/$instrumentId'
+      preLoaderRoute: typeof HoldingsInstrumentIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/oauth/callback': {
@@ -298,15 +318,16 @@ declare module '@tanstack/solid-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CashFlowsRoute: CashFlowsRoute,
-  HoldingsRoute: HoldingsRoute,
   LoginRoute: LoginRoute,
   LogoutRoute: LogoutRoute,
   SetupRoute: SetupRoute,
   ApiHealthRoute: ApiHealthRoute,
   DevUiRoute: DevUiRoute,
+  HoldingsInstrumentIdRoute: HoldingsInstrumentIdRoute,
   OauthCallbackRoute: OauthCallbackRoute,
   SettingsJobsRoute: SettingsJobsRoute,
   SourcesAccountIdRoute: SourcesAccountIdRoute,
+  HoldingsIndexRoute: HoldingsIndexRoute,
   SettingsIndexRoute: SettingsIndexRoute,
   SourcesIndexRoute: SourcesIndexRoute,
 }

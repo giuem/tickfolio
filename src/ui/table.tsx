@@ -14,8 +14,16 @@ export interface Column<Row, Group = TableGroup<Row>> {
   group?: (group: Accessor<Group>) => JSX.Element;
   /** 数字列，靠右且不换行。 */
   numeric?: boolean;
+  /** 可以按这一列排序时，它的名称。 */
+  sort?: string;
   /** 手机宽度下隐藏。medium 表示再宽一些、放不下所有列时也隐藏。 */
   hideNarrow?: boolean | "medium";
+}
+
+export interface Sorting {
+  by: string;
+  /** 默认从大到小。 */
+  ascending: boolean;
 }
 
 const alignment = (column: Pick<Column<never>, "numeric" | "hideNarrow">) => [
@@ -32,6 +40,9 @@ export function Table<Row, Group extends TableGroup<Row> = TableGroup<Row>>(
     label: string;
     columns: readonly Column<Row, Group>[];
     rowKey: (row: Row) => string;
+    sorting?: Sorting;
+    /** 点了某一列的表头。再点一次换方向。 */
+    onSort?: (sorting: Sorting) => void;
   } & ({ rows: readonly Row[]; groups?: never } | { groups: readonly Group[]; rows?: never }),
 ) {
   const renderRows = (rows: Accessor<readonly Row[]>) => (
@@ -50,6 +61,11 @@ export function Table<Row, Group extends TableGroup<Row> = TableGroup<Row>>(
     </For>
   );
 
+  const directionOfColumn = ({ sort }: Column<Row, Group>) => {
+    if (!sort || props.sorting?.by !== sort) return undefined;
+    return props.sorting.ascending ? "ascending" : "descending";
+  };
+
   return (
     <table class="w-full border-collapse" aria-label={props.label}>
       <thead>
@@ -58,12 +74,38 @@ export function Table<Row, Group extends TableGroup<Row> = TableGroup<Row>>(
             {(column) => (
               <th
                 scope="col"
+                aria-sort={directionOfColumn(column)}
                 class={[
                   "border-b border-line-strong py-1.5 text-caption font-medium text-muted",
                   alignment(column),
                 ]}
               >
-                {column.header}
+                <Show when={column.sort} fallback={column.header}>
+                  {(by) => (
+                    <button
+                      type="button"
+                      class={[
+                        "hover:text-text",
+                        directionOfColumn(column) && "font-semibold text-text",
+                      ]}
+                      onClick={() =>
+                        props.onSort?.({
+                          by: by(),
+                          ascending: directionOfColumn(column) === "descending",
+                        })
+                      }
+                    >
+                      {column.header}
+                      <span aria-hidden="true">
+                        {
+                          { ascending: " ↑", descending: " ↓", none: "" }[
+                            directionOfColumn(column) ?? "none"
+                          ]
+                        }
+                      </span>
+                    </button>
+                  )}
+                </Show>
               </th>
             )}
           </For>
