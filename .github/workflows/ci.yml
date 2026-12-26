@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -112,7 +113,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/build/app"
           cp -R .output "$RUNNER_TEMP/build/app/"
-          docker build --build-context "build=$RUNNER_TEMP/build" --tag tickfolio .
+          docker build --build-context "build=$RUNNER_TEMP/build" --tag ghcr.io/giuem/tickfolio:latest .
       - name: 启动容器并验证
         run: |
           docker compose up --detach --no-build --wait --wait-timeout 90
@@ -129,7 +130,7 @@ jobs:
         if: failure()
         run: docker compose logs
       - name: 保存产物，留给 publish 用
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: output
@@ -139,7 +140,7 @@ jobs:
           retention-days: 1
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push'
     needs: [check, test, image]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -165,10 +166,12 @@ jobs:
         id: meta
         with:
           images: ghcr.io/${{ github.repository }}
-          # latest 跟着 main 走，sha-<提交> 用来固定版本和回滚。
+          # latest 和 sha-<提交> 跟着 main 走，v0.1.0 这样的 tag 发布成 0.1.0。
+          flavor: latest=false
           tags: |
-            type=raw,value=latest
-            type=sha
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
       # 运行阶段只复制文件，不执行命令，所以在 amd64 上也能直接构建 arm64，不需要 QEMU 和单独的 buildx。
       - uses: docker/build-push-action@v7.4.0
         with:

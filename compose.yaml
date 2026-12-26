@@ -1,7 +1,8 @@
 services:
   app:
+    # 默认拉取发布的镜像。要从源码构建，运行 docker compose up --build。
+    image: ghcr.io/giuem/tickfolio:${TICKFOLIO_VERSION:-latest}
     build: .
-    image: tickfolio
     restart: unless-stopped
     stop_grace_period: 40s
     depends_on:

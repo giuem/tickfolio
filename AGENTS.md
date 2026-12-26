@@ -2,6 +2,8 @@
 
 ## Git 工作流
 
+以下只适用于维护者自己的仓库。外部贡献者请按 [CONTRIBUTING.md](CONTRIBUTING.md) 开分支、提 PR。
+
 - 项目处于开发初期，直接在 `main` 上开发，不开分支，不提 PR。
 - 改完先跑 `vp check` 和 `vp test run`，有失败就先修好。
 - 都通过后停下来，说明改了什么、哪些还没有验证，等用户确认。用户明确说可以（例如“ok”）之前，不要 commit，也不要 push。
