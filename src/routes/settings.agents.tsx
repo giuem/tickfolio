@@ -1,9 +1,9 @@
-import { useRouter } from "@tanstack/solid-router";
+import { createFileRoute, useRouter } from "@tanstack/solid-router";
 import { For, Show, createSignal } from "solid-js";
 import {
-  type AgentAccess,
   type AgentKey,
   createAgentKey,
+  loadAgentAccess,
   removeAgentKey,
 } from "~/server/mcp/functions";
 import { Button } from "~/ui/button";
@@ -11,8 +11,13 @@ import { CopyButton } from "~/ui/copy-button";
 import { Dialog } from "~/ui/dialog";
 import { formatMoment } from "~/ui/format";
 import { TextField } from "~/ui/text-field";
-import { FormError } from "../-sources/connect-dialog";
-import { createSubmit } from "../-sources/submit";
+import { FormError } from "./-sources/connect-dialog";
+import { createSubmit } from "./-sources/submit";
+
+export const Route = createFileRoute("/settings/agents")({
+  loader: () => loadAgentAccess(),
+  component: AgentsPage,
+});
 
 interface Created {
   id: number;
@@ -21,7 +26,8 @@ interface Created {
 }
 
 /** 给 AI 助手的 key：新建、查看用没用过、删除。 */
-export function AgentSection(props: { access: AgentAccess }) {
+function AgentsPage() {
+  const access = Route.useLoaderData();
   const router = useRouter();
   const { pending, error, submit } = createSubmit();
   const [name, setName] = createSignal("");
@@ -37,19 +43,18 @@ export function AgentSection(props: { access: AgentAccess }) {
     });
 
   return (
-    <section class="mt-10 max-w-120">
-      <h2 class="font-semibold">AI 助手</h2>
-      <p class="mt-1 text-muted">
+    <div class="max-w-120">
+      <p class="text-muted">
         Claude Code、Codex、Cursor 等助手可以通过 MCP 使用这里的数据，每个助手新建一个 key。有 key
         就能查看全部金额，也能修改和删除录入的内容。修改密码不会让 key 失效，不用了要在这里删除。
       </p>
       <ul class="mt-4 border-t border-line empty:hidden">
-        <For each={props.access.keys} keyed={({ id }) => id}>
+        <For each={access().keys} keyed={({ id }) => id}>
           {(key) => (
             <li class="flex items-center justify-between gap-4 border-b border-line py-2.25">
               <div class="min-w-0">
                 <p class="break-words">{key().name}</p>
-                <p class="text-caption text-muted">{describeUse(key(), props.access.now)}</p>
+                <p class="text-caption text-muted">{describeUse(key(), access().now)}</p>
               </div>
               <Button onClick={() => setRemoving(key())}>删除…</Button>
             </li>
@@ -57,7 +62,7 @@ export function AgentSection(props: { access: AgentAccess }) {
         </For>
       </ul>
       <Show when={created()}>
-        {(key) => <NewKey name={key().name} token={key().token} url={props.access.url} />}
+        {(key) => <NewKey name={key().name} token={key().token} url={access().url} />}
       </Show>
       <form
         class="mt-4 grid gap-4"
@@ -92,7 +97,7 @@ export function AgentSection(props: { access: AgentAccess }) {
           />
         )}
       </Show>
-    </section>
+    </div>
   );
 }
 

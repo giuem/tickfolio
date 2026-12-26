@@ -8,7 +8,6 @@ import {
   syncSource,
 } from "~/server/accounts/functions";
 import { type Run, loadJobs, rerunJob } from "~/server/jobs/functions";
-import { filterSearch } from "~/ui/account-filter";
 import { Button } from "~/ui/button";
 import { Checkbox } from "~/ui/checkbox";
 import { formatClock, formatDuration, formatMoment, formatUpcoming } from "~/ui/format";
@@ -32,8 +31,6 @@ export const Route = createFileRoute("/settings/jobs")({
     kind: z.enum(kinds).optional().catch(undefined),
     failed: z.boolean().optional().catch(undefined),
     page: z.number().int().positive().optional().catch(undefined),
-    // 这一页不筛选，保留它是为了回到其他页面时继续按同样的标签和账户筛选。
-    ...filterSearch,
   }),
   loaderDeps: ({ search: { kind, failed, page } }) => ({
     kind,
@@ -68,11 +65,7 @@ function JobsPage() {
 
   return (
     <>
-      <Link to="/settings" class="text-accent hover:underline">
-        ← 设置
-      </Link>
-      <h1 class="mt-3 text-title font-semibold">后台任务</h1>
-      <p class="mt-1 text-muted">这些任务会自动执行，失败了也会自动重试，一般不用管。</p>
+      <p class="text-muted">这些任务会自动执行，失败了也会自动重试，一般不用管。</p>
       <Show when={message()}>
         <div class="mt-4">
           <Notice action={<Button onClick={() => setMessage(undefined)}>知道了</Button>}>

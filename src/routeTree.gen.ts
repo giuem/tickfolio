@@ -14,6 +14,7 @@ import { Route as CashFlowsRouteImport } from './routes/cash-flows'
 import { Route as IncomeRouteImport } from './routes/income'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogoutRouteImport } from './routes/logout'
+import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiMcpRouteImport } from './routes/api/mcp'
@@ -22,7 +23,9 @@ import { Route as HoldingsIndexRouteImport } from './routes/holdings.index'
 import { Route as HoldingsInstrumentIdRouteImport } from './routes/holdings.$instrumentId'
 import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsAgentsRouteImport } from './routes/settings.agents'
 import { Route as SettingsJobsRouteImport } from './routes/settings.jobs'
+import { Route as SettingsPasswordRouteImport } from './routes/settings.password'
 import { Route as SourcesIndexRouteImport } from './routes/sources.index'
 import { Route as SourcesAccountIdRouteImport } from './routes/sources.$accountId'
 
@@ -49,6 +52,11 @@ const LoginRoute = LoginRouteImport.update({
 const LogoutRoute = LogoutRouteImport.update({
   id: '/logout',
   path: '/logout',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupRoute = SetupRouteImport.update({
@@ -87,14 +95,24 @@ const OauthCallbackRoute = OauthCallbackRouteImport.update({
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsIndexRoute = SettingsIndexRouteImport.update({
-  id: '/settings/',
-  path: '/settings/',
-  getParentRoute: () => rootRouteImport,
+  id: '/',
+  path: '/',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsAgentsRoute = SettingsAgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
+  getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsJobsRoute = SettingsJobsRouteImport.update({
-  id: '/settings/jobs',
-  path: '/settings/jobs',
-  getParentRoute: () => rootRouteImport,
+  id: '/jobs',
+  path: '/jobs',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsPasswordRoute = SettingsPasswordRouteImport.update({
+  id: '/password',
+  path: '/password',
+  getParentRoute: () => SettingsRoute,
 } as any)
 const SourcesIndexRoute = SourcesIndexRouteImport.update({
   id: '/sources/',
@@ -113,13 +131,16 @@ export interface FileRoutesByFullPath {
   '/income': typeof IncomeRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/api/mcp': typeof ApiMcpRoute
   '/dev/ui': typeof DevUiRoute
   '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/settings/agents': typeof SettingsAgentsRoute
   '/settings/jobs': typeof SettingsJobsRoute
+  '/settings/password': typeof SettingsPasswordRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
   '/holdings/': typeof HoldingsIndexRoute
   '/settings/': typeof SettingsIndexRoute
@@ -137,7 +158,9 @@ export interface FileRoutesByTo {
   '/dev/ui': typeof DevUiRoute
   '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/settings/agents': typeof SettingsAgentsRoute
   '/settings/jobs': typeof SettingsJobsRoute
+  '/settings/password': typeof SettingsPasswordRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
   '/holdings': typeof HoldingsIndexRoute
   '/settings': typeof SettingsIndexRoute
@@ -150,13 +173,16 @@ export interface FileRoutesById {
   '/income': typeof IncomeRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
   '/api/mcp': typeof ApiMcpRoute
   '/dev/ui': typeof DevUiRoute
   '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
+  '/settings/agents': typeof SettingsAgentsRoute
   '/settings/jobs': typeof SettingsJobsRoute
+  '/settings/password': typeof SettingsPasswordRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
   '/holdings/': typeof HoldingsIndexRoute
   '/settings/': typeof SettingsIndexRoute
@@ -170,13 +196,16 @@ export interface FileRouteTypes {
     | '/income'
     | '/login'
     | '/logout'
+    | '/settings'
     | '/setup'
     | '/api/health'
     | '/api/mcp'
     | '/dev/ui'
     | '/holdings/$instrumentId'
     | '/oauth/callback'
+    | '/settings/agents'
     | '/settings/jobs'
+    | '/settings/password'
     | '/sources/$accountId'
     | '/holdings/'
     | '/settings/'
@@ -194,7 +223,9 @@ export interface FileRouteTypes {
     | '/dev/ui'
     | '/holdings/$instrumentId'
     | '/oauth/callback'
+    | '/settings/agents'
     | '/settings/jobs'
+    | '/settings/password'
     | '/sources/$accountId'
     | '/holdings'
     | '/settings'
@@ -206,13 +237,16 @@ export interface FileRouteTypes {
     | '/income'
     | '/login'
     | '/logout'
+    | '/settings'
     | '/setup'
     | '/api/health'
     | '/api/mcp'
     | '/dev/ui'
     | '/holdings/$instrumentId'
     | '/oauth/callback'
+    | '/settings/agents'
     | '/settings/jobs'
+    | '/settings/password'
     | '/sources/$accountId'
     | '/holdings/'
     | '/settings/'
@@ -225,16 +259,15 @@ export interface RootRouteChildren {
   IncomeRoute: typeof IncomeRoute
   LoginRoute: typeof LoginRoute
   LogoutRoute: typeof LogoutRoute
+  SettingsRoute: typeof SettingsRouteWithChildren
   SetupRoute: typeof SetupRoute
   ApiHealthRoute: typeof ApiHealthRoute
   ApiMcpRoute: typeof ApiMcpRoute
   DevUiRoute: typeof DevUiRoute
   HoldingsInstrumentIdRoute: typeof HoldingsInstrumentIdRoute
   OauthCallbackRoute: typeof OauthCallbackRoute
-  SettingsJobsRoute: typeof SettingsJobsRoute
   SourcesAccountIdRoute: typeof SourcesAccountIdRoute
   HoldingsIndexRoute: typeof HoldingsIndexRoute
-  SettingsIndexRoute: typeof SettingsIndexRoute
   SourcesIndexRoute: typeof SourcesIndexRoute
 }
 
@@ -273,6 +306,13 @@ declare module '@tanstack/solid-router' {
       path: '/logout'
       fullPath: '/logout'
       preLoaderRoute: typeof LogoutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup': {
@@ -326,17 +366,31 @@ declare module '@tanstack/solid-router' {
     }
     '/settings/': {
       id: '/settings/'
-      path: '/settings'
+      path: '/'
       fullPath: '/settings/'
       preLoaderRoute: typeof SettingsIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/agents': {
+      id: '/settings/agents'
+      path: '/agents'
+      fullPath: '/settings/agents'
+      preLoaderRoute: typeof SettingsAgentsRouteImport
+      parentRoute: typeof SettingsRoute
     }
     '/settings/jobs': {
       id: '/settings/jobs'
-      path: '/settings/jobs'
+      path: '/jobs'
       fullPath: '/settings/jobs'
       preLoaderRoute: typeof SettingsJobsRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/password': {
+      id: '/settings/password'
+      path: '/password'
+      fullPath: '/settings/password'
+      preLoaderRoute: typeof SettingsPasswordRouteImport
+      parentRoute: typeof SettingsRoute
     }
     '/sources/': {
       id: '/sources/'
@@ -355,22 +409,39 @@ declare module '@tanstack/solid-router' {
   }
 }
 
+interface SettingsRouteChildren {
+  SettingsAgentsRoute: typeof SettingsAgentsRoute
+  SettingsJobsRoute: typeof SettingsJobsRoute
+  SettingsPasswordRoute: typeof SettingsPasswordRoute
+  SettingsIndexRoute: typeof SettingsIndexRoute
+}
+
+const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsAgentsRoute: SettingsAgentsRoute,
+  SettingsJobsRoute: SettingsJobsRoute,
+  SettingsPasswordRoute: SettingsPasswordRoute,
+  SettingsIndexRoute: SettingsIndexRoute,
+}
+
+const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
+  SettingsRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CashFlowsRoute: CashFlowsRoute,
   IncomeRoute: IncomeRoute,
   LoginRoute: LoginRoute,
   LogoutRoute: LogoutRoute,
+  SettingsRoute: SettingsRouteWithChildren,
   SetupRoute: SetupRoute,
   ApiHealthRoute: ApiHealthRoute,
   ApiMcpRoute: ApiMcpRoute,
   DevUiRoute: DevUiRoute,
   HoldingsInstrumentIdRoute: HoldingsInstrumentIdRoute,
   OauthCallbackRoute: OauthCallbackRoute,
-  SettingsJobsRoute: SettingsJobsRoute,
   SourcesAccountIdRoute: SourcesAccountIdRoute,
   HoldingsIndexRoute: HoldingsIndexRoute,
-  SettingsIndexRoute: SettingsIndexRoute,
   SourcesIndexRoute: SourcesIndexRoute,
 }
 export const routeTree = rootRouteImport
