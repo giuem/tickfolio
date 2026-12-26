@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/solid-router";
 import { For, Show } from "solid-js";
+import { keepFilter } from "./account-filter";
 import type { DisplaySettings } from "./display-cookie";
 import { EyeIcon } from "./eye-icon";
 import { Segmented } from "./segmented";
@@ -47,8 +48,8 @@ export function AppHeader(props: {
               {(page) => (
                 <Link
                   to={page.to}
-                  // 换页面时继续按同一个标签筛选。
-                  search={({ tag }: { tag?: number }) => (tag ? { tag } : {})}
+                  // 换页面时继续按同样的标签和账户筛选。
+                  search={keepFilter}
                   activeOptions={{ exact: page.to === "/" }}
                   class="border-b-2 border-transparent py-1.5 text-muted hover:text-text aria-[current=page]:border-text aria-[current=page]:font-semibold aria-[current=page]:text-text"
                 >

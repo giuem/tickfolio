@@ -6,6 +6,7 @@ import { correctCashFlow, getCashFlows } from "./cash-flows";
 import { DISPLAY_CURRENCIES, type DisplayCurrency } from "./calculate";
 import { getOverview } from "./overview";
 import { present } from "./present";
+import type { FilterSearch } from "../../ui/account-filter";
 import { deleteTag, listTags, saveTag, setAccountTags } from "./tags";
 import { at, coin, createPortfolio, holding, stock, usd } from "./testing";
 
@@ -15,19 +16,19 @@ type Portfolio = Awaited<ReturnType<typeof createPortfolio>>;
 
 async function overviewOf(
   { db, deps }: Portfolio,
-  { currency = "USD", tag }: { currency?: DisplayCurrency; tag?: number } = {},
+  { currency = "USD", ...filter }: { currency?: DisplayCurrency } & FilterSearch = {},
 ) {
-  const overview = await getOverview(db, deps.findProvider, { currency, range: "all", tag });
+  const overview = await getOverview(db, deps.findProvider, { currency, range: "all", ...filter });
   if (overview.state === "empty") throw new Error("应该有数据");
   return present(overview, { hidden: false });
 }
 
-const flowsOf = async ({ db }: Portfolio, tag?: number) =>
+const flowsOf = async ({ db }: Portfolio, filter: FilterSearch = {}) =>
   present(
-    await db.transaction((tx) => getCashFlows(tx, { currency: "USD", page: 1, pageSize: 50, tag })),
-    {
-      hidden: false,
-    },
+    await db.transaction((tx) =>
+      getCashFlows(tx, { currency: "USD", page: 1, pageSize: 50, ...filter }),
+    ),
+    { hidden: false },
   );
 
 async function createTag({ db }: Portfolio, name: string, accountIds: number[]) {
@@ -107,13 +108,13 @@ test("按标签录入投入后，各标签和总数的收益从投入算起", as
   });
 
   const filtered = await overviewOf(portfolio, { tag: crypto });
-  expect(filtered.filter.tag).toBe(crypto);
+  expect(filtered.filter.isActive).toBe(true);
   expect(filtered.total.value).toBe("99000");
   expect(filtered.performance).toMatchObject({ opening: "80000", closing: "99000" });
   expect(filtered.invested).toMatchObject({ invested: "49000", gain: "50000", uncovered: [] });
   expect(filtered.groups.account.map(({ label }) => label)).toEqual(["币安"]);
 
-  const flows = await flowsOf(portfolio, crypto);
+  const flows = await flowsOf(portfolio, { tag: crypto });
   expect(flows.net).toBe("49000");
   expect(flows.flows.map(({ source, place, amount }) => [source, place, amount])).toEqual([
     ["platform", "币安", "9000"],
@@ -121,7 +122,7 @@ test("按标签录入投入后，各标签和总数的收益从投入算起", as
     ["manual", "加密货币", "-10000"],
     ["manual", "加密货币", "50000"],
   ]);
-  expect((await flowsOf(portfolio, stocks)).net).toBe("0");
+  expect((await flowsOf(portfolio, { tag: stocks })).net).toBe("0");
   // 标签已经删除时，网址里的旧筛选不起作用。
   expect((await overviewOf(portfolio, { tag: 999 })).total.value).toBe("110000");
 });
@@ -156,7 +157,7 @@ test("账户有几个标签时，每个标签都算上它，总数只算一次",
     ["美股", "0", "11000"],
     ["长期", "30000", "101000"],
   ]);
-  expect((await flowsOf(portfolio, long)).net).toBe("30000");
+  expect((await flowsOf(portfolio, { tag: long })).net).toBe("30000");
 });
 
 test("不指定的投入只计入总数，不影响任何标签", async () => {
@@ -183,7 +184,51 @@ test("不指定的投入只计入总数，不影响任何标签", async () => {
   expect(net).toBe("85000");
   const entered = flows.filter(({ source }) => source === "manual");
   expect(entered.map(({ place }) => place)).toEqual(["不指定", "加密货币", "不指定"]);
-  expect((await flowsOf(portfolio, crypto)).net).toBe("20000");
+  expect((await flowsOf(portfolio, { tag: crypto })).net).toBe("20000");
+});
+
+test("标签和账户可以混着选几个，列出选中的标签和它们的下级", async () => {
+  const { portfolio, db, binance, longbridge } = await setup();
+  await setAccountTags(db, binance.id, ["加密货币/现货"]);
+  const crypto = (await listTags(db)).find(({ name }) => name === "加密货币")!.id;
+  const spot = (await listTags(db)).find(({ name }) => name === "加密货币/现货")!.id;
+  const mixed = await overviewOf(portfolio, { tag: crypto, account: longbridge.id });
+  expect(mixed.total.value).toBe("101000");
+  expect(mixed.invested.tags.map(({ label, depth }) => [label, depth])).toEqual([
+    ["加密货币", 0],
+    ["现货", 1],
+  ]);
+  const deep = await overviewOf(portfolio, { tag: spot, account: longbridge.id });
+  expect(deep.invested.tags.map(({ label, depth }) => [label, depth])).toEqual([
+    ["加密货币/现货", 0],
+  ]);
+  const single = await overviewOf(portfolio, { account: longbridge.id });
+  expect(single.total.value).toBe("11000");
+  expect(single.invested.tags).toEqual([]);
+});
+
+test("标签上的投入，要它的账户全部选中才计入", async () => {
+  const { portfolio, db, binance, longbridge } = await setup();
+  const long = await createTag(portfolio, "长期", [binance.id, longbridge.id]);
+  await db
+    .insert(contributions)
+    .values({ date: "2026-01-01", amount: "60000", currency: "USD", tagId: long });
+  const byTag = await overviewOf(portfolio, { tag: long });
+  const byAccounts = await overviewOf(portfolio, { account: `${binance.id},${longbridge.id}` });
+  expect(byTag.invested).toMatchObject({ invested: "60000", gain: "41000", shared: [] });
+  expect(byAccounts.invested).toMatchObject({ invested: "60000", gain: "41000", shared: [] });
+  // 只选一个账户时分不出各有多少，从接入时算起，也不提示去录入。
+  expect((await overviewOf(portfolio, { account: binance.id })).invested).toMatchObject({
+    invested: "0",
+    existing: "80000",
+    gain: "10000",
+    uncovered: [],
+    shared: ["币安"],
+  });
+  expect((await flowsOf(portfolio, { account: binance.id })).net).toBe("0");
+  expect((await flowsOf(portfolio, { account: `${binance.id},${longbridge.id}` })).net).toBe(
+    "60000",
+  );
 });
 
 test("标签下还没有账户时，投入先不计入", async () => {
@@ -322,8 +367,8 @@ test("上级标签包含下级的账户和投入，下级不包含上级的", as
     ["美股", 0, "7000", "11000"],
   ]);
   expect((await overviewOf(portfolio, { tag: stocks.id })).invested.tags).toEqual([]);
-  expect((await flowsOf(portfolio, root.id)).net).toBe("58000");
-  expect((await flowsOf(portfolio, coins.id)).net).toBe("50000");
+  expect((await flowsOf(portfolio, { tag: root.id })).net).toBe("58000");
+  expect((await flowsOf(portfolio, { tag: coins.id })).net).toBe("50000");
 });
 
 test("下级默认跟随上级的图标和颜色，也可以单独设置", async () => {

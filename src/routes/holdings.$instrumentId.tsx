@@ -9,7 +9,8 @@ import { getInstrument, withoutInstrumentQuantities } from "~/server/portfolio/i
 import { present } from "~/server/portfolio/present";
 import { RANGES } from "~/server/portfolio/ranges";
 import { readConsistently } from "~/server/portfolio/read";
-import { resolveTag } from "~/server/portfolio/scope";
+import { resolveFilter } from "~/server/portfolio/scope";
+import { filterInput, filterSearch, keepFilter } from "~/ui/account-filter";
 import { DisplayScope, useDisplay } from "~/ui/display";
 import { formatAxis, formatDate, formatMoney, formatRounded } from "~/ui/format";
 import { LineChart } from "~/ui/line-chart";
@@ -19,21 +20,20 @@ import { Percent } from "~/ui/percent";
 import { Quantity } from "~/ui/quantity";
 import { Segmented } from "~/ui/segmented";
 import { type Column, Table } from "~/ui/table";
+import { AccountFilter } from "./-filter/account-filter";
 import { ranges } from "./-overview/ranges";
-import { TagFilter } from "./-tags/tag-filter";
-import { tagSchema } from "./-tags/tag-schema";
 
 const rangeSchema = z.enum(RANGES);
 const DEFAULT_RANGE = "1y";
 
 const loadInstrument = createServerFn({ method: "GET" })
-  .validator(z.object({ id: z.number().int().positive(), range: rangeSchema, tag: tagSchema }))
+  .validator(z.object({ id: z.number().int().positive(), range: rangeSchema, ...filterInput }))
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const { filter, detail } = await readConsistently(getDb(), async (tx) => {
-      const { tag, scope, tags } = await resolveTag(tx, data.tag);
+      const { filter, scope } = await resolveFilter(tx, data);
       return {
-        filter: { tag: tag?.id, tags },
+        filter,
         detail: await getInstrument(tx, settings.currency, data, scope),
       };
     });
@@ -45,9 +45,12 @@ const loadInstrument = createServerFn({ method: "GET" })
 export const Route = createFileRoute("/holdings/$instrumentId")({
   validateSearch: z.object({
     range: rangeSchema.optional().catch(undefined),
-    tag: tagSchema.catch(undefined),
+    ...filterSearch,
   }),
-  loaderDeps: ({ search }) => ({ range: search.range ?? DEFAULT_RANGE, tag: search.tag }),
+  loaderDeps: ({ search }) => ({
+    range: search.range ?? DEFAULT_RANGE,
+    ...keepFilter(search),
+  }),
   loader: async ({ params, deps }) => {
     const id = Number(params.instrumentId);
     const loaded =
@@ -68,7 +71,7 @@ function InstrumentPage() {
   const data = Route.useLoaderData();
   return (
     <DisplayScope settings={data().settings}>
-      <TagFilter filter={data().filter} />
+      <AccountFilter options={data().filter} />
       <Content detail={data().detail} />
     </DisplayScope>
   );
@@ -80,7 +83,7 @@ function Content(props: { detail: Detail }) {
     <>
       <Link
         to="/holdings"
-        search={{ tag: search().tag }}
+        search={keepFilter(search())}
         class="text-control text-accent hover:underline"
       >
         ← 持仓

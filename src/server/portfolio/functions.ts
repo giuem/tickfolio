@@ -16,6 +16,7 @@ import { present } from "./present";
 import { readConsistently } from "./read";
 import { TAG_COLORS } from "./tag-colors";
 import { deleteTag, listTags, saveTag } from "./tags";
+import { filterInput } from "../../ui/account-filter";
 import { DOT, findIcon } from "../../ui/tag-icons";
 
 const id = z.number().int().positive();
@@ -78,7 +79,7 @@ async function loadTargets() {
 const FLOWS_PER_PAGE = 10;
 
 export const loadCashFlows = createServerFn({ method: "GET" })
-  .validator(z.object({ page: id, tag: id.optional() }))
+  .validator(z.object({ page: id, ...filterInput }))
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const result = await readConsistently(getDb(), (tx) =>

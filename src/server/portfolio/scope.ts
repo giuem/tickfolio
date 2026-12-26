@@ -1,7 +1,9 @@
-import { inArray, type Column, type SQL } from "drizzle-orm";
+import { asc, inArray, type Column, type SQL } from "drizzle-orm";
+import { type FilterSearch, resolveSelection } from "../../ui/account-filter";
 import type { Transaction } from "../accounts/snapshots";
 import type { Database } from "../db/client";
-import { listTags, type Tag } from "./tags";
+import { accounts } from "../db/schema";
+import { listTags } from "./tags";
 
 /** 只看这些账户。为空表示全部。 */
 export type Scope = readonly number[] | undefined;
@@ -9,20 +11,23 @@ export type Scope = readonly number[] | undefined;
 export const inScope = (accountId: Column, scope: Scope): SQL | undefined =>
   scope && inArray(accountId, [...scope]);
 
-export interface TagScope {
-  /** 正在筛选的标签。标签不存在时不筛选。 */
-  tag: Tag | undefined;
-  scope: Scope;
-  /** 可以选的标签。 */
-  tags: Tag[];
+/** 按标签和账户筛选时，要看哪些账户，以及页面上有哪些可以选。 */
+export async function resolveFilter(tx: Database | Transaction, requested: FilterSearch) {
+  const options = {
+    tags: await listTags(tx),
+    accounts: await tx
+      .select({ id: accounts.id, name: accounts.name })
+      .from(accounts)
+      .orderBy(asc(accounts.createdAt), asc(accounts.id)),
+  };
+  const selection = resolveSelection(requested, options);
+  return {
+    selection,
+    scope: selection.scope,
+    filter: { ...options, isActive: selection.scope !== undefined },
+  };
 }
 
-/** 按标签筛选时，要看哪些账户。包括只加了下级标签的账户。 */
-export async function resolveTag(
-  tx: Database | Transaction,
-  requested: number | undefined,
-): Promise<TagScope> {
-  const tags = await listTags(tx);
-  const tag = tags.find(({ id }) => id === requested);
-  return { tag, scope: tag?.scope, tags };
-}
+type Resolved = Awaited<ReturnType<typeof resolveFilter>>;
+export type Selection = Resolved["selection"];
+export type FilterOptions = Pick<Resolved["filter"], "tags" | "accounts">;

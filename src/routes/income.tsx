@@ -7,8 +7,9 @@ import { currentDisplay } from "~/server/display";
 import { getIncomeReport } from "~/server/portfolio/incomes";
 import { present } from "~/server/portfolio/present";
 import { readConsistently } from "~/server/portfolio/read";
-import { resolveTag } from "~/server/portfolio/scope";
+import { resolveFilter } from "~/server/portfolio/scope";
 import { getProvider } from "~/server/providers/registry";
+import { filterInput, filterSearch, keepFilter } from "~/ui/account-filter";
 import { DisplayScope } from "~/ui/display";
 import { EmptyPage } from "~/ui/empty-page";
 import { formatDate } from "~/ui/format";
@@ -16,17 +17,16 @@ import { IncomeChart } from "~/ui/income-chart";
 import { Money } from "~/ui/money";
 import { Segmented } from "~/ui/segmented";
 import { type Column, Table } from "~/ui/table";
-import { TagFilter } from "./-tags/tag-filter";
-import { tagSchema } from "./-tags/tag-schema";
+import { AccountFilter } from "./-filter/account-filter";
 
 const loadIncome = createServerFn({ method: "GET" })
-  .validator(z.object({ tag: tagSchema }))
+  .validator(z.object(filterInput))
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const { filter, report } = await readConsistently(getDb(), async (tx) => {
-      const { tag, scope, tags } = await resolveTag(tx, data.tag);
+      const { filter, scope } = await resolveFilter(tx, data);
       return {
-        filter: { tag: tag?.id, tags },
+        filter,
         report: await getIncomeReport(tx, settings.currency, getProvider, scope),
       };
     });
@@ -34,8 +34,8 @@ const loadIncome = createServerFn({ method: "GET" })
   });
 
 export const Route = createFileRoute("/income")({
-  validateSearch: z.object({ tag: tagSchema.catch(undefined) }),
-  loaderDeps: ({ search }) => ({ tag: search.tag }),
+  validateSearch: z.object(filterSearch),
+  loaderDeps: ({ search }) => keepFilter(search),
   loader: ({ deps }) => loadIncome({ data: deps }),
   component: IncomePage,
 });
@@ -53,7 +53,7 @@ function IncomePage() {
   };
   return (
     <DisplayScope settings={data().settings}>
-      <TagFilter filter={data().filter} />
+      <AccountFilter options={data().filter} />
       <Show
         when={ready()}
         fallback={<EmptyPage title="分红和利息" message={`还没有记录。${SOURCES}`} />}
@@ -149,7 +149,7 @@ const assetColumns: Column<AssetIncome>[] = [
             <Link
               to="/holdings/$instrumentId"
               params={{ instrumentId: String(id()) }}
-              search={({ tag }: { tag?: number }) => (tag ? { tag } : {})}
+              search={keepFilter}
               class="hover:text-accent hover:underline"
             >
               {row().name}

@@ -8,6 +8,7 @@ import {
   syncAllSources,
   syncSource,
 } from "~/server/accounts/functions";
+import { filterSearch, keepFilter, resolveSelection } from "~/ui/account-filter";
 import { Button } from "~/ui/button";
 import { DisplayScope } from "~/ui/display";
 import { formatDate, formatMoment } from "~/ui/format";
@@ -16,6 +17,7 @@ import { Notice } from "~/ui/notice";
 import { Pagination } from "~/ui/pagination";
 import { type Column, Table } from "~/ui/table";
 import { TagLabel } from "~/ui/tag-label";
+import { AccountFilter } from "./-filter/account-filter";
 import { isBackfilling } from "./-sources/backfill-section";
 import { ConnectDialog } from "./-sources/connect-dialog";
 import { intervalLabel } from "./-sources/labels";
@@ -25,8 +27,6 @@ import { ReconnectDialog, SettingsDialog } from "./-sources/source-dialogs";
 import { refreshWhile } from "./-sources/submit";
 import { SourceTags } from "./-tags/source-tags";
 import { TagDialog } from "./-tags/tag-dialog";
-import { TagFilter } from "./-tags/tag-filter";
-import { tagSchema } from "./-tags/tag-schema";
 
 /** 平台授权完成后带着结果跳回这里。 */
 const oauthErrors = {
@@ -44,7 +44,7 @@ export const Route = createFileRoute("/sources/")({
     adding: z.boolean().optional().catch(undefined),
     connected: z.number().optional().catch(undefined),
     platform: z.string().optional().catch(undefined),
-    tag: tagSchema.catch(undefined),
+    ...filterSearch,
     error: z
       .enum(Object.keys(oauthErrors) as (keyof typeof oauthErrors)[])
       .optional()
@@ -92,15 +92,15 @@ function SourcesPage() {
   /** 有账户的平台。 */
   const platforms = () =>
     data().providers.filter(({ id }) => data().accounts.some((source) => source.providerId === id));
-  // 平台或标签已经不在时不筛选。
+  // 平台、标签或账户已经不在时不筛选。
   const platform = () => platforms().find(({ id }) => id === search().platform)?.id;
-  const tag = () => data().tags.find(({ id }) => id === search().tag);
+  const scope = () => resolveSelection(search(), data()).scope;
   const filtered = () =>
     data().accounts.filter(
       ({ id, providerId }) =>
-        providerId === (platform() ?? providerId) && (tag()?.scope.includes(id) ?? true),
+        providerId === (platform() ?? providerId) && (scope()?.includes(id) ?? true),
     );
-  const filterKey = createMemo(() => JSON.stringify([platform(), tag()?.id]));
+  const filterKey = createMemo(() => JSON.stringify([platform(), scope()]));
   /** 换了筛选条件就回到第一页，数据刷新时不变。 */
   const [page, setPage] = createSignal(() => (filterKey(), 1));
   const pageCount = () => Math.max(1, Math.ceil(filtered().length / PAGE_SIZE));
@@ -121,7 +121,7 @@ function SourcesPage() {
   const reconnect = async (source: Source) => {
     // 几个钱包共用的 key 在设置页一起换。
     if (providerOf(source).fields.some((field) => field.itemPattern)) {
-      await navigate({ to: "/settings", search: { tag: search().tag } });
+      await navigate({ to: "/settings", search: keepFilter(search()) });
       return;
     }
     if (providerOf(source).auth !== "oauth") {
@@ -310,7 +310,7 @@ function SourcesPage() {
       <Show when={data().accounts.length > 0}>
         <div class="mt-4">
           <PlatformFilter platforms={platforms()} selected={platform()} />
-          <TagFilter filter={{ tag: tag()?.id, tags: data().tags }} />
+          <AccountFilter options={data()} />
           <Show
             when={filtered().length > 0}
             fallback={<p class="text-muted">没有符合条件的数据源。</p>}
@@ -340,8 +340,8 @@ function SourcesPage() {
             <Button onClick={() => setEditingTag("new")}>新建标签</Button>
           </div>
           <p class="mt-1 text-muted">
-            点上面账户名称下的标签就能修改。各页面可以按标签筛选，投入也可以按标签录入。名称里用 /
-            分级，例如“加密货币/DeFi”，上级包含下级的账户。
+            点上面账户名称下的标签就能修改。各页面可以按标签和账户筛选，投入也可以按标签录入。名称里用
+            / 分级，例如“加密货币/DeFi”，上级包含下级的账户。
           </p>
           <ul class="mt-2 empty:hidden">
             <For each={data().tags} keyed={(tag) => tag.id}>

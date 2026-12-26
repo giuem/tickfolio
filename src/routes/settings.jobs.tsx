@@ -8,6 +8,7 @@ import {
   syncSource,
 } from "~/server/accounts/functions";
 import { type Run, loadJobs, rerunJob } from "~/server/jobs/functions";
+import { filterSearch } from "~/ui/account-filter";
 import { Button } from "~/ui/button";
 import { Checkbox } from "~/ui/checkbox";
 import { formatClock, formatDuration, formatMoment, formatUpcoming } from "~/ui/format";
@@ -23,7 +24,6 @@ import {
   taskGroups,
 } from "./-jobs/tasks";
 import { refreshWhile } from "./-sources/submit";
-import { tagSchema } from "./-tags/tag-schema";
 
 const kinds = ["sync", "backfill", "prices", "rates", "recompute"] as const;
 
@@ -32,8 +32,8 @@ export const Route = createFileRoute("/settings/jobs")({
     kind: z.enum(kinds).optional().catch(undefined),
     failed: z.boolean().optional().catch(undefined),
     page: z.number().int().positive().optional().catch(undefined),
-    // 这一页不筛选，保留它是为了回到其他页面时继续按同一个标签筛选。
-    tag: tagSchema.catch(undefined),
+    // 这一页不筛选，保留它是为了回到其他页面时继续按同样的标签和账户筛选。
+    ...filterSearch,
   }),
   loaderDeps: ({ search: { kind, failed, page } }) => ({
     kind,

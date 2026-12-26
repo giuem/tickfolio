@@ -9,6 +9,7 @@ import { getOverview } from "~/server/portfolio/overview";
 import { present } from "~/server/portfolio/present";
 import { type Range, RANGES } from "~/server/portfolio/ranges";
 import { getProvider } from "~/server/providers/registry";
+import { filterInput, filterSearch, keepFilter } from "~/ui/account-filter";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { DisplayScope } from "~/ui/display";
 import { EmptyPage } from "~/ui/empty-page";
@@ -25,9 +26,8 @@ import { TagLabel } from "~/ui/tag-label";
 import { toneClass } from "~/ui/tone";
 import { type Column, Table } from "~/ui/table";
 import { ValueChart } from "~/ui/value-chart";
+import { AccountFilter } from "./-filter/account-filter";
 import { ranges } from "./-overview/ranges";
-import { TagFilter } from "./-tags/tag-filter";
-import { tagSchema } from "./-tags/tag-schema";
 
 const rangeSchema = z.enum(RANGES);
 const DEFAULT_RANGE = "ytd";
@@ -35,7 +35,7 @@ const DEFAULT_RANGE = "ytd";
 const viewSchema = z.enum(["value", "returns"]);
 
 const loadOverview = createServerFn({ method: "GET" })
-  .validator(z.object({ range: rangeSchema, tag: tagSchema }))
+  .validator(z.object({ range: rangeSchema, ...filterInput }))
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const overview = await getOverview(getDb(), getProvider, { ...settings, ...data });
@@ -46,9 +46,12 @@ export const Route = createFileRoute("/")({
   validateSearch: z.object({
     range: rangeSchema.optional().catch(undefined),
     view: viewSchema.optional().catch(undefined),
-    tag: tagSchema.catch(undefined),
+    ...filterSearch,
   }),
-  loaderDeps: ({ search }) => ({ range: search.range ?? DEFAULT_RANGE, tag: search.tag }),
+  loaderDeps: ({ search }) => ({
+    range: search.range ?? DEFAULT_RANGE,
+    ...keepFilter(search),
+  }),
   loader: ({ deps }) => loadOverview({ data: deps }),
   component: OverviewPage,
 });
@@ -87,7 +90,7 @@ function OverviewPage() {
   };
   return (
     <DisplayScope settings={data().settings}>
-      <TagFilter filter={data().overview.filter} />
+      <AccountFilter options={data().overview.filter} />
       <Show
         when={ready()}
         fallback={
@@ -97,8 +100,8 @@ function OverviewPage() {
               <EmptyPage
                 title="总览"
                 message={
-                  data().overview.filter.tag
-                    ? "这个标签下还没有账户，可以在数据源页选择。"
+                  data().overview.filter.isActive
+                    ? "选中的标签下还没有账户，可以在数据源页选择。"
                     : "添加数据源后，这里会显示总资产、收益和走势。"
                 }
                 action={<AddSourceLink />}
@@ -192,6 +195,12 @@ function Invested(props: { invested: Overview["invested"] }) {
           <Link to="/cash-flows" class="text-accent hover:underline">
             去录入
           </Link>
+        </p>
+      </Show>
+      <Show when={props.invested.shared.length > 0}>
+        <p class="text-caption text-muted">
+          {listNames(props.invested.shared)}
+          以前的投入是和其他账户一起录的，分不出各有多少，所以没有计入，总收益从接入时算起。
         </p>
       </Show>
     </>

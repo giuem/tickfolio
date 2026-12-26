@@ -8,16 +8,16 @@ import {
 } from "~/server/accounts/functions";
 import { changePassword } from "~/server/auth/functions";
 import { MIN_PASSWORD_LENGTH } from "~/server/auth/rules";
+import { filterSearch } from "~/ui/account-filter";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { Button, buttonVariants } from "~/ui/button";
 import { TextField } from "~/ui/text-field";
 import { CredentialFields, FormError, WaitHint } from "./-sources/connect-dialog";
 import { createSubmit } from "./-sources/submit";
-import { tagSchema } from "./-tags/tag-schema";
 
 export const Route = createFileRoute("/settings/")({
-  // 这一页不筛选，保留它是为了回到其他页面时继续按同一个标签筛选。
-  validateSearch: z.object({ tag: tagSchema.catch(undefined) }),
+  // 这一页不筛选，保留它是为了回到其他页面时继续按同样的标签和账户筛选。
+  validateSearch: z.object(filterSearch),
   loader: () => loadSharedCredentials(),
   component: SettingsPage,
 });

@@ -5,19 +5,19 @@ import type { Database } from "../db/client";
 import { accounts, cashFlows } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { DisplayCurrency, FlowCategory } from "./calculate";
-import { contributionsIn, listContributions } from "./invested";
+import { contributionsIn, listContributions, rangeOf } from "./invested";
 import { MarketData } from "./market-data";
 import { recomputeAccount, type RecomputeDeps } from "./recompute";
-import { inScope, resolveTag } from "./scope";
+import { inScope, resolveFilter } from "./scope";
 import { lockAccount } from "./stale";
+import type { FilterSearch } from "../../ui/account-filter";
 
-export interface CashFlowQuery {
+export interface CashFlowQuery extends FilterSearch {
   currency: DisplayCurrency;
   /** 从 1 开始。超出范围时返回最后一页。 */
   page: number;
   pageSize: number;
   /** 只看有这个标签的账户，以及录在这个标签上的投入，都包括它的下级。 */
-  tag?: number;
 }
 
 /**
@@ -27,9 +27,9 @@ export interface CashFlowQuery {
  */
 export async function getCashFlows(
   tx: Transaction,
-  { currency, page, pageSize, tag }: CashFlowQuery,
+  { currency, page, pageSize, ...requested }: CashFlowQuery,
 ) {
-  const { tag: selected, scope, tags } = await resolveTag(tx, tag);
+  const { selection, scope, filter } = await resolveFilter(tx, requested);
   const rows = await tx
     .select({
       id: cashFlows.id,
@@ -90,12 +90,12 @@ export async function getCashFlows(
       row.name,
     ]),
   );
-  const tagNames = new Map(tags.map(({ id, name }) => [id, name]));
+  const tagNames = new Map(filter.tags.map(({ id, name }) => [id, name]));
   const placeOf = (accountId: number | null, target: number | null) => {
     if (accountId !== null) return names.get(accountId)!;
     return target === null ? "不指定" : tagNames.get(target)!;
   };
-  const entered = contributionsIn(await listContributions(tx, currency), selected).map(
+  const entered = contributionsIn(await listContributions(tx, currency), rangeOf(selection)).map(
     ({ id, date, value, amount, accountId, tagId: target, note, covers, ...row }) => ({
       key: `manual/${id}`,
       target: { contribution: id } as FlowTarget,
@@ -131,7 +131,7 @@ export async function getCashFlows(
   const pageCount = Math.max(1, Math.ceil(flows.length / pageSize));
   const currentPage = Math.min(page, pageCount);
   return {
-    filter: { tag: selected?.id, tags },
+    filter,
     deposits,
     /** 负数。 */
     withdrawals,

@@ -9,7 +9,8 @@ import { getHoldings, withoutQuantities } from "~/server/portfolio/holdings";
 import type { UnassignedPart } from "~/server/portfolio/incomes";
 import { present } from "~/server/portfolio/present";
 import { readConsistently } from "~/server/portfolio/read";
-import { resolveTag } from "~/server/portfolio/scope";
+import { resolveFilter } from "~/server/portfolio/scope";
+import { filterInput, filterSearch, keepFilter } from "~/ui/account-filter";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { Checkbox } from "~/ui/checkbox";
 import { DisplayScope } from "~/ui/display";
@@ -22,18 +23,17 @@ import { Quantity } from "~/ui/quantity";
 import { Segmented } from "~/ui/segmented";
 import { SearchField } from "~/ui/search-field";
 import { type Column, type Sorting, Table } from "~/ui/table";
+import { AccountFilter } from "./-filter/account-filter";
 import { SORT_KEYS, type SortKey, matchesSearch, sortRows } from "./-holdings/rows";
-import { TagFilter } from "./-tags/tag-filter";
-import { tagSchema } from "./-tags/tag-schema";
 
 const loadHoldings = createServerFn({ method: "GET" })
-  .validator(z.object({ tag: tagSchema }))
+  .validator(z.object(filterInput))
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const { filter, holdings } = await readConsistently(getDb(), async (tx) => {
-      const { tag, scope, tags } = await resolveTag(tx, data.tag);
+      const { filter, scope } = await resolveFilter(tx, data);
       return {
-        filter: { tag: tag?.id, tags },
+        filter,
         holdings: await getHoldings(tx, settings.currency, scope),
       };
     });
@@ -53,9 +53,9 @@ export const Route = createFileRoute("/holdings/")({
     by: z.enum(["category", "account", "none"]).optional().catch(undefined),
     sort: z.enum(SORT_KEYS).optional().catch(undefined),
     asc: z.boolean().optional().catch(undefined),
-    tag: tagSchema.catch(undefined),
+    ...filterSearch,
   }),
-  loaderDeps: ({ search }) => ({ tag: search.tag }),
+  loaderDeps: ({ search }) => keepFilter(search),
   loader: ({ deps }) => loadHoldings({ data: deps }),
   component: HoldingsPage,
 });
@@ -91,15 +91,15 @@ function HoldingsPage() {
   const data = Route.useLoaderData();
   return (
     <DisplayScope settings={data().settings}>
-      <TagFilter filter={data().filter} />
+      <AccountFilter options={data().filter} />
       <Show
         when={data().holdings.since || data().holdings.assets.length > 0}
         fallback={
           <EmptyPage
             title="持仓"
             message={
-              data().filter.tag
-                ? "这个标签下的账户还没有资产。"
+              data().filter.isActive
+                ? "选中的账户还没有资产。"
                 : "添加数据源后，这里会列出所有资产。"
             }
             action={<AddSourceLink />}
@@ -306,7 +306,7 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
             <Link
               to="/holdings/$instrumentId"
               params={{ instrumentId: String(id()) }}
-              search={({ tag }: { tag?: number }) => (tag ? { tag } : {})}
+              search={keepFilter}
               class="hover:text-accent hover:underline"
             >
               {row().name}

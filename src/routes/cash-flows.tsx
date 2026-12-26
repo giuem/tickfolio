@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/solid-router";
 import { Show, createSignal } from "solid-js";
 import { z } from "zod";
 import { type CashFlowPage, type Flow, loadCashFlows } from "~/server/portfolio/functions";
+import { filterSearch, keepFilter, resolveSelection } from "~/ui/account-filter";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { Button } from "~/ui/button";
 import { DisplayScope, useDisplay } from "~/ui/display";
@@ -12,15 +13,14 @@ import { Pagination } from "~/ui/pagination";
 import { type Column, Table } from "~/ui/table";
 import { ContributionDialog } from "./-cash-flows/contribution-dialog";
 import { categoryLabel, CorrectDialog } from "./-cash-flows/correct-dialog";
-import { TagFilter } from "./-tags/tag-filter";
-import { tagSchema } from "./-tags/tag-schema";
+import { AccountFilter } from "./-filter/account-filter";
 
 export const Route = createFileRoute("/cash-flows")({
   validateSearch: z.object({
     page: z.number().int().positive().optional().catch(undefined),
-    tag: tagSchema.catch(undefined),
+    ...filterSearch,
   }),
-  loaderDeps: ({ search }) => ({ page: search.page ?? 1, tag: search.tag }),
+  loaderDeps: ({ search }) => ({ page: search.page ?? 1, ...keepFilter(search) }),
   loader: ({ deps }) => loadCashFlows({ data: deps }),
   component: CashFlowsPage,
 });
@@ -29,14 +29,21 @@ type Result = CashFlowPage["result"];
 
 function CashFlowsPage() {
   const data = Route.useLoaderData();
+  const search = Route.useSearch();
   /** 正在录入新的一笔，或者正在处理的记录的 key。 */
   const [opened, setOpened] = createSignal<string>();
   const selected = () => data().result.flows.find((flow) => flow.key === opened());
   const close = () => setOpened(undefined);
   const hasTargets = () => data().targets.accounts.length > 0 || data().targets.tags.length > 0;
+  /** 只选了一个标签或账户时，新的一笔默认录在它上面。 */
+  const onlySelected = () => {
+    const { tags, accounts } = resolveSelection(search(), data().result.filter);
+    if (tags.length + accounts.length !== 1) return undefined;
+    return { tagId: tags[0]?.id ?? null, accountId: accounts[0]?.id ?? null };
+  };
   return (
     <DisplayScope settings={data().settings}>
-      <TagFilter filter={data().result.filter} />
+      <AccountFilter options={data().result.filter} />
       <Show
         when={hasTargets()}
         fallback={
@@ -53,7 +60,7 @@ function CashFlowsPage() {
         <ContributionDialog
           flow={selected()}
           targets={data().targets}
-          tag={data().result.filter.tag}
+          selected={onlySelected()}
           today={data().today}
           onClose={close}
         />

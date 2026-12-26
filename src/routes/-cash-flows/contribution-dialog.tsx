@@ -25,9 +25,9 @@ const periods = [
   { value: "later", label: "接入以后" },
 ] as const;
 const targetHints: Record<string, string> = {
-  none: "只计入总投入，不算在任何标签上。",
-  tag: "计入总投入、这个标签和它的上级，不计入下级。",
-  account: "计入总投入，以及这个账户的每个标签和它们的上级。",
+  none: "算在全部账户上。只看一部分账户时不计入。",
+  tag: "算在这个标签的全部账户上。只看其中一部分账户时不计入。",
+  account: "算在这个账户上，看包含它的标签时也计入。",
 };
 const currencyNames: Record<ContributionCurrency, string> = {
   CNY: "人民币",
@@ -42,8 +42,8 @@ export function ContributionDialog(props: {
   /** 为空表示新录入一笔。 */
   flow: Flow | undefined;
   targets: Targets;
-  /** 正在按这个标签筛选时，默认录在它上面。 */
-  tag: number | undefined;
+  /** 正在筛选的一个标签或账户，新录入时默认录在它上面。 */
+  selected: { tagId: number | null; accountId: number | null } | undefined;
   today: string;
   onClose: () => void;
 }) {
@@ -64,12 +64,8 @@ export function ContributionDialog(props: {
   ];
   const initial = untrack(() => {
     const entry = props.flow?.entry;
-    const tagId = entry ? entry.tagId : props.tag;
-    const target = tagId
-      ? `tag/${tagId}`
-      : entry?.accountId
-        ? `account/${entry.accountId}`
-        : "none";
+    const { tagId, accountId } = entry ?? props.selected ?? {};
+    const target = tagId ? `tag/${tagId}` : accountId ? `account/${accountId}` : "none";
     return {
       target,
       amount: entry?.amount.replace("-", "") ?? "",

@@ -18,13 +18,13 @@ import { baselineOfMonths, getMonthly } from "./monthly";
 import { accountSpan, getPeriod, loadDays, performanceSince, startOf } from "./performance";
 import { baselineOf, type Range } from "./ranges";
 import { readConsistently } from "./read";
-import { inScope, resolveTag, type Scope } from "./scope";
+import { inScope, resolveFilter, type Scope } from "./scope";
+import type { FilterSearch } from "../../ui/account-filter";
 
-export interface OverviewQuery {
+export interface OverviewQuery extends FilterSearch {
   currency: DisplayCurrency;
   range: Range;
   /** 只看有这个标签或它的下级的账户。 */
-  tag?: number;
 }
 
 /**
@@ -55,13 +55,12 @@ async function completeSince(tx: Transaction, scope: Scope) {
 export function getOverview(
   db: Database,
   findProvider: (id: string) => PositionProvider,
-  { currency, range, tag }: OverviewQuery,
+  { currency, range, ...requested }: OverviewQuery,
 ) {
   return readConsistently(db, async (tx) => {
     const now = new Date();
     const freshness = await getFreshness(tx, findProvider, now);
-    const { tag: selected, scope, tags } = await resolveTag(tx, tag);
-    const filter = { tag: selected?.id, tags };
+    const { selection, scope, filter } = await resolveFilter(tx, requested);
     const period = await getPeriod(tx, scope);
     if (!period) {
       const connected = (await tx.$count(accounts, inScope(accounts.id, scope))) > 0;
@@ -88,7 +87,7 @@ export function getOverview(
     return {
       state: "ready" as const,
       filter,
-      invested: await getInvested(tx, currency, figures, selected),
+      invested: await getInvested(tx, currency, figures, selection),
       /** 每日数据还没有算到今天时，算到了哪天。 */
       behind: through < toDay(now) ? through : null,
       total,
