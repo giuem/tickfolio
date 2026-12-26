@@ -1,9 +1,11 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
 import type { Transaction } from "../accounts/snapshots";
 import type { Database } from "../db/client";
 import { accountTags, contributions, tags } from "../db/schema";
+import { tagName } from "../input";
 import { nextColor, TAG_COLORS } from "./tag-colors";
-import { DOT } from "../../ui/tag-icons";
+import { DOT, findIcon } from "../../ui/tag-icons";
 import {
   arrangeTags,
   isWithin,
@@ -74,20 +76,31 @@ async function dropCovered(tx: Transaction) {
   }
 }
 
+export const tagRequest = z.object({
+  id: z.number().int().positive().optional().describe("要修改哪个标签。不填表示新建。"),
+  name: tagName,
+  color: z
+    .union([
+      z.enum(TAG_COLORS.map(({ value }) => value)),
+      z
+        .string()
+        .toLowerCase()
+        .regex(/^#[0-9a-f]{6}$/),
+    ])
+    .nullable()
+    .describe("预设颜色的序号，或者自定义的 #rrggbb。为空表示跟随上级。"),
+  icon: z
+    .string()
+    .refine((name) => name === DOT || findIcon(name) !== undefined, "没有这个图标")
+    .nullable()
+    .describe("图标的名称，例如 bitcoin，dot 是圆点。为空表示跟随上级。"),
+  description: z.string().trim().max(200),
+});
+
 /** 新建或修改标签。改名时下级一起改。返回不能保存的原因。 */
 export function saveTag(
   db: Database,
-  {
-    id,
-    ...input
-  }: {
-    id?: number;
-    name: string;
-    /** 颜色和图标为空表示跟随上级。 */
-    color: string | null;
-    icon: string | null;
-    description: string;
-  },
+  { id, ...input }: z.infer<typeof tagRequest>,
 ): Promise<string | undefined> {
   return db.transaction(async (tx) => {
     const { name } = input;

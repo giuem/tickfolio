@@ -1,7 +1,8 @@
 import { and, count, eq, min, ne, sql, sum } from "drizzle-orm";
+import { z } from "zod";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts, backfills, cashFlows, dailyValues, snapshots } from "../db/schema";
+import { accounts, backfills, cashFlows, dailyValues, snapshots, syncSchedule } from "../db/schema";
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "../portfolio/calculate";
 import { BEGINNING, lockAccount, markStale } from "../portfolio/stale";
@@ -11,6 +12,14 @@ import { syncInterval } from "./schedule";
 
 type Account = typeof accounts.$inferSelect;
 type Schedule = Account["schedule"];
+
+export const accountSettings = z.object({
+  name: z.string().trim().min(1).max(50),
+  schedule: z.enum(syncSchedule.enumValues).describe("自动更新的频率，manual 是只手动更新。"),
+  recordCashFlows: z
+    .boolean()
+    .describe("自动识别的充值和提现算不算投入。不算时当作已有资产，投入由用户自己录。"),
+});
 
 interface ManageDeps {
   db: Database;
@@ -118,17 +127,18 @@ async function changeAccount(
 }
 
 /**
- * 修改名称、更新频率，以及要不要记录出入金。新的频率从上次成功更新开始算。
+ * 修改名称、更新频率，以及要不要记录出入金，没有给出的不变。新的频率从上次成功更新开始算。
  * 改了要不要记录时，全部历史都要重算，由后台完成。
  */
 export function updateSettings(
   deps: ManageDeps,
   accountId: number,
-  settings: { name: string; schedule: Schedule; recordCashFlows: boolean },
+  settings: Partial<z.infer<typeof accountSettings>>,
 ) {
   return changeAccount(deps, accountId, (account, provider) => {
-    if (account.schedule === settings.schedule || account.status !== "active") return settings;
-    const interval = intervalOf(provider, settings.schedule);
+    const { schedule = account.schedule } = settings;
+    if (account.schedule === schedule || account.status !== "active") return settings;
+    const interval = intervalOf(provider, schedule);
     const last = account.lastSuccessAt ?? new Date();
     return { ...settings, nextSyncAt: interval ? new Date(last.getTime() + interval) : null };
   });

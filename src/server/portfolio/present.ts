@@ -33,7 +33,8 @@ export function present<T>(value: T, { hidden }: { hidden: boolean }): Presented
   return walk(value, write) as Presented<T>;
 }
 
-function walk(node: unknown, visit: (amount: Decimal) => unknown): unknown {
+/** 逐个替换里面的金额，其他内容不变。 */
+export function walk(node: unknown, visit: (amount: Decimal) => unknown): unknown {
   if (Decimal.isDecimal(node)) return visit(node);
   if (Array.isArray(node)) return node.map((item) => walk(item, visit));
   if (typeof node !== "object" || node === null) return node;

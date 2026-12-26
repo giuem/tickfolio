@@ -16,6 +16,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogoutRouteImport } from './routes/logout'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as ApiMcpRouteImport } from './routes/api/mcp'
 import { Route as DevUiRouteImport } from './routes/dev.ui'
 import { Route as HoldingsIndexRouteImport } from './routes/holdings.index'
 import { Route as HoldingsInstrumentIdRouteImport } from './routes/holdings.$instrumentId'
@@ -58,6 +59,11 @@ const SetupRoute = SetupRouteImport.update({
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMcpRoute = ApiMcpRouteImport.update({
+  id: '/api/mcp',
+  path: '/api/mcp',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DevUiRoute = DevUiRouteImport.update({
@@ -109,6 +115,7 @@ export interface FileRoutesByFullPath {
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/dev/ui': typeof DevUiRoute
   '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
@@ -126,6 +133,7 @@ export interface FileRoutesByTo {
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/dev/ui': typeof DevUiRoute
   '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
@@ -144,6 +152,7 @@ export interface FileRoutesById {
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/dev/ui': typeof DevUiRoute
   '/holdings/$instrumentId': typeof HoldingsInstrumentIdRoute
   '/oauth/callback': typeof OauthCallbackRoute
@@ -163,6 +172,7 @@ export interface FileRouteTypes {
     | '/logout'
     | '/setup'
     | '/api/health'
+    | '/api/mcp'
     | '/dev/ui'
     | '/holdings/$instrumentId'
     | '/oauth/callback'
@@ -180,6 +190,7 @@ export interface FileRouteTypes {
     | '/logout'
     | '/setup'
     | '/api/health'
+    | '/api/mcp'
     | '/dev/ui'
     | '/holdings/$instrumentId'
     | '/oauth/callback'
@@ -197,6 +208,7 @@ export interface FileRouteTypes {
     | '/logout'
     | '/setup'
     | '/api/health'
+    | '/api/mcp'
     | '/dev/ui'
     | '/holdings/$instrumentId'
     | '/oauth/callback'
@@ -215,6 +227,7 @@ export interface RootRouteChildren {
   LogoutRoute: typeof LogoutRoute
   SetupRoute: typeof SetupRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  ApiMcpRoute: typeof ApiMcpRoute
   DevUiRoute: typeof DevUiRoute
   HoldingsInstrumentIdRoute: typeof HoldingsInstrumentIdRoute
   OauthCallbackRoute: typeof OauthCallbackRoute
@@ -274,6 +287,13 @@ declare module '@tanstack/solid-router' {
       path: '/api/health'
       fullPath: '/api/health'
       preLoaderRoute: typeof ApiHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mcp': {
+      id: '/api/mcp'
+      path: '/api/mcp'
+      fullPath: '/api/mcp'
+      preLoaderRoute: typeof ApiMcpRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dev/ui': {
@@ -343,6 +363,7 @@ const rootRouteChildren: RootRouteChildren = {
   LogoutRoute: LogoutRoute,
   SetupRoute: SetupRoute,
   ApiHealthRoute: ApiHealthRoute,
+  ApiMcpRoute: ApiMcpRoute,
   DevUiRoute: DevUiRoute,
   HoldingsInstrumentIdRoute: HoldingsInstrumentIdRoute,
   OauthCallbackRoute: OauthCallbackRoute,

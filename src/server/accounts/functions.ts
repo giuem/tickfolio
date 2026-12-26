@@ -1,19 +1,17 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import { createServerFn } from "@tanstack/solid-start";
 import { getRequest } from "@tanstack/solid-start/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { addDays, toDay } from "../calendar";
 import { getDb } from "../db/client";
-import { accounts, instrumentKind, syncSchedule } from "../db/schema";
+import { accounts } from "../db/schema";
 import { currentDisplay } from "../display";
-import { isPastDay, parseNumber, PAST_DAY_ERROR, tagName } from "../input";
+import { isPastDay, PAST_DAY_ERROR, tagName } from "../input";
 import { getJobs } from "../jobs/engine";
 import { publicOrigin } from "../origin";
 import { present } from "../portfolio/present";
 import { listTags, setAccountTags } from "../portfolio/tags";
 import { searchInstruments } from "../prices/search";
-import { sourcesFor } from "../prices/sources";
 import { toProviderError } from "../providers/errors";
 import { manual } from "../providers/manual";
 import { listProviders } from "../providers/registry";
@@ -21,18 +19,25 @@ import type { InstrumentRef, PositionProvider } from "../providers/types";
 import { itemOf, shortId } from "./account-item";
 import { findEarliestDay, requestBackfill, retryBackfill, stopBackfill } from "./backfill";
 import { getSyncDeps } from "./deps";
-import { deleteAccount, intervalOf, listAccounts, setEnabled, updateSettings } from "./manage";
-import { createManualAccount, listManualHoldings, saveManualEntry } from "./manual";
+import { entryRequest, isListed, recordEntry } from "./entry";
+import {
+  accountSettings,
+  deleteAccount,
+  intervalOf,
+  listAccounts,
+  setEnabled,
+  updateSettings,
+} from "./manage";
+import { createManualAccount, listManualHoldings } from "./manual";
 import { startOAuth } from "./oauth";
 import { listQuotas } from "./quotas";
+import { requestAllSyncs, requestSync } from "./request-sync";
 import { waitFor } from "./schedule";
 import { replaceSharedCredentials } from "./shared-credentials";
 import { connectAccount, findAccount, reconnectAccount, reusableInput } from "./sync";
 
-const schedules = syncSchedule.enumValues;
 const accountId = z.number().int().positive();
-const name = z.string().trim().min(1).max(50);
-const settings = z.object({ name, schedule: z.enum(schedules), recordCashFlows: z.boolean() });
+const { name, schedule } = accountSettings.shape;
 
 /** 列表里显示的连接方式，例如“API key”。 */
 function connectionOf({ auth }: PositionProvider) {
@@ -58,7 +63,7 @@ function describeProvider(provider: PositionProvider) {
     /** 能补接入以前的历史时，给出说明。 */
     historyNote: provider.history?.note,
     /** 可以选的更新频率和实际间隔。平台限制下和默认一样的不重复列出。 */
-    schedules: schedules
+    schedules: schedule.options
       .map((schedule) => ({ schedule, interval: intervalOf(provider, schedule) }))
       .filter(({ schedule, interval }) => schedule === "default" || interval !== defaultInterval),
   };
@@ -138,7 +143,7 @@ async function attempt(connect: () => Promise<ConnectResult>): Promise<ConnectRe
 /** 添加同一个平台的几个账户，成功的马上保存。返回每个账户的结果，顺序和 sources 一致。 */
 export const connectSources = createServerFn({ method: "POST" })
   .validator(
-    settings.omit({ name: true }).extend({
+    accountSettings.omit({ name: true }).extend({
       providerId: z.string(),
       sources: z.array(z.object({ name, input })).min(1).max(100),
       /** 沿用这个账户的 API key。 */
@@ -233,24 +238,17 @@ export const replaceCredentials = createServerFn({ method: "POST" })
 /** 更新一个账户。返回不能更新的原因。 */
 export const syncSource = createServerFn({ method: "POST" })
   .validator(z.object({ accountId }))
-  .handler(async ({ data }): Promise<{ error?: string }> => {
-    const result = await getJobs().requestSync(data.accountId);
-    if (result.state === "syncing") return {};
-    if (result.state === "unavailable") return { error: "这个账户现在不能更新。" };
-    return { error: `刚刚更新过，请过 ${waitFor(result.retryAt)}再试。` };
-  });
+  .handler(async ({ data }): Promise<{ error?: string }> => ({
+    error: await requestSync(getJobs(), data.accountId),
+  }));
 
 /** 更新所有可以更新的账户。刚更新过的跳过。 */
 export const syncAllSources = createServerFn({ method: "POST" }).handler(async () => {
-  const rows = await getDb()
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(eq(accounts.status, "active"));
-  await Promise.all(rows.map(({ id }) => getJobs().requestSync(id)));
+  await requestAllSyncs(getDb(), getJobs());
 });
 
 export const saveSourceSettings = createServerFn({ method: "POST" })
-  .validator(settings.extend({ accountId }))
+  .validator(accountSettings.extend({ accountId }))
   .handler(async ({ data: { accountId, ...values } }) => {
     await updateSettings(getSyncDeps(), accountId, values);
     // 改了要不要记录出入金时要重算，不等下一轮。
@@ -312,15 +310,6 @@ export const cancelBackfill = createServerFn({ method: "POST" })
   .validator(z.object({ accountId }))
   .handler(({ data }) => stopBackfill(getDb(), data.accountId));
 
-const instrument = z.object({
-  kind: z.enum(instrumentKind.enumValues),
-  symbol: z.string().trim().min(1).max(100),
-  name: z.string().trim().min(1).max(100),
-  market: z.string().max(50).optional(),
-  contractAddress: z.string().max(100).nullish(),
-  currency: z.string().regex(/^[A-Z]{3,4}$/),
-}) satisfies z.ZodType<InstrumentRef>;
-
 export const loadManualAccount = createServerFn()
   .validator(z.object({ accountId }))
   .handler(async ({ data }) => {
@@ -338,8 +327,7 @@ export const loadManualAccount = createServerFn()
       today: toDay(new Date()),
       holdings: holdings.map(({ instrument: ref, quantity, amount, price, value }) => ({
         instrument: ref,
-        /** 有行情，价格自动更新。 */
-        isListed: ref.kind === "cash" || sourcesFor(toInstrument(ref)).length > 0,
+        isListed: isListed(ref),
         /** 隐藏金额时不给出数量，因为乘上公开的价格就是金额。 */
         held: display.hidden
           ? undefined
@@ -351,13 +339,6 @@ export const loadManualAccount = createServerFn()
       })),
     };
   });
-
-const toInstrument = ({ kind, symbol, market = "", contractAddress = null }: InstrumentRef) => ({
-  kind,
-  symbol,
-  market,
-  contractAddress,
-});
 
 export type ManualAccount = NonNullable<Awaited<ReturnType<typeof loadManualAccount>>>;
 export type ManualHoldingView = ManualAccount["holdings"][number];
@@ -374,42 +355,6 @@ export const searchAssets = createServerFn()
     }
   });
 
-const entryRequest = z.object({
-  accountId,
-  instrument,
-  day: z.string(),
-  /** quantity 是数量，amount 是总金额。 */
-  mode: z.enum(["quantity", "amount"]),
-  value: z.string(),
-  price: z.string().optional(),
-});
-export type EntryRequest = z.infer<typeof entryRequest>;
-
-/** 新资产要先取价格。等不到时先返回，价格取到后页面会自动更新。 */
-const PRICE_WAIT = 8_000;
-
 export const saveEntry = createServerFn({ method: "POST" })
   .validator(entryRequest)
-  .handler(async ({ data }): Promise<{ error?: string }> => {
-    const { day, instrument: ref } = data;
-    const value = parseNumber(data.value);
-    if (!value) return { error: `${data.mode === "quantity" ? "数量" : "金额"}要填数字。` };
-    const price = data.price === undefined ? undefined : parseNumber(data.price);
-    if (data.price !== undefined && !price?.gte(0)) return { error: "单价要填不小于 0 的数字。" };
-    if (!isPastDay(day)) return { error: PAST_DAY_ERROR };
-    const deps = getSyncDeps();
-    const account = await findAccount(deps, data.accountId);
-    if (account.providerId !== manual.id) return { error: "只有手动录入的账户可以修改持仓。" };
-    await saveManualEntry(deps, account.id, {
-      instrument: ref,
-      day,
-      holding:
-        data.mode === "quantity" ? { quantity: value } : { amount: value, currency: ref.currency },
-      price,
-    });
-    await Promise.race([
-      getJobs().settleHistory(day),
-      sleep(PRICE_WAIT, undefined, { ref: false }),
-    ]);
-    return {};
-  });
+  .handler(({ data }) => recordEntry({ ...getSyncDeps(), jobs: getJobs() }, data));

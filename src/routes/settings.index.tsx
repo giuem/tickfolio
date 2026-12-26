@@ -8,10 +8,12 @@ import {
 } from "~/server/accounts/functions";
 import { changePassword } from "~/server/auth/functions";
 import { MIN_PASSWORD_LENGTH } from "~/server/auth/rules";
+import { loadAgentAccess } from "~/server/mcp/functions";
 import { filterSearch } from "~/ui/account-filter";
 import { AddSourceLink } from "~/ui/add-source-link";
 import { Button, buttonVariants } from "~/ui/button";
 import { TextField } from "~/ui/text-field";
+import { AgentSection } from "./-settings/agent-section";
 import { CredentialFields, FormError, WaitHint } from "./-sources/connect-dialog";
 import { Quotas } from "./-sources/quotas";
 import { createSubmit } from "./-sources/submit";
@@ -19,7 +21,10 @@ import { createSubmit } from "./-sources/submit";
 export const Route = createFileRoute("/settings/")({
   // 这一页不筛选，保留它是为了回到其他页面时继续按同样的标签和账户筛选。
   validateSearch: z.object(filterSearch),
-  loader: () => loadSharedCredentials(),
+  loader: async () => {
+    const [shared, access] = await Promise.all([loadSharedCredentials(), loadAgentAccess()]);
+    return { shared, access };
+  },
   component: SettingsPage,
 });
 
@@ -28,7 +33,7 @@ function SettingsPage() {
   return (
     <>
       <h1 class="text-title font-semibold">设置</h1>
-      <For each={data()} keyed={(shared) => shared.providerId}>
+      <For each={data().shared} keyed={(shared) => shared.providerId}>
         {(shared) => <SharedCredentialsSection shared={shared()} />}
       </For>
       <section class="mt-10 max-w-120">
@@ -40,6 +45,7 @@ function SettingsPage() {
           查看后台任务
         </Link>
       </section>
+      <AgentSection access={data().access} />
       <PasswordSection />
     </>
   );

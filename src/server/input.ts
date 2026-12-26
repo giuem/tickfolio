@@ -3,6 +3,9 @@ import { toDay } from "./calendar";
 import { Decimal } from "./decimal";
 import { cleanTagName, TAG_NAME_MAX } from "../ui/tag-tree";
 
+/** 拒绝操作的原因，写给用户看，例如没有这条记录。其他错误的信息可能带有 SQL 和参数，不能展示。 */
+export class RefusedError extends Error {}
+
 /** 允许带千分位逗号和空格。 */
 export function parseNumber(text: string) {
   const plain = text.replace(/[,，\s]/g, "");

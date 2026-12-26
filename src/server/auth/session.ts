@@ -6,7 +6,8 @@ import { owner, sessions } from "../db/schema";
 const COOKIE = "tickfolio_session";
 const LIFETIME_SECONDS = 90 * 24 * 60 * 60;
 
-const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+/** 会话和 key 都只存哈希，数据库泄露时不能直接拿来用。 */
+export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
 function readToken(request: Request) {
   const cookies = request.headers.get("cookie")?.split(/; */) ?? [];

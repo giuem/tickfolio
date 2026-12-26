@@ -2,6 +2,7 @@ import { eq, min, sql } from "drizzle-orm";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
 import { accounts, snapshots } from "../db/schema";
+import { RefusedError } from "../input";
 import { lockAccount, markStale } from "../portfolio/stale";
 import { CredentialsError, type ProviderError, toProviderError } from "../providers/errors";
 import type { PositionProvider } from "../providers/types";
@@ -220,7 +221,7 @@ export async function reconnectAccount(deps: SyncDeps, accountId: number, input:
 
 export async function findAccount({ db }: SyncDeps, accountId: number) {
   const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId));
-  if (!account) throw new Error(`没有这个账户：${accountId}`);
+  if (!account) throw new RefusedError(`没有这个账户：${accountId}`);
   return account;
 }
 

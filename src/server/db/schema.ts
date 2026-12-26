@@ -453,3 +453,15 @@ export const sessions = pgTable("sessions", {
   tokenHash: text().primaryKey(),
   expiresAt: moment().notNull(),
 });
+
+/** 给 AI 助手的 key，只能用来访问 MCP 接口。 */
+export const agentKeys = pgTable("agent_keys", {
+  id: id(),
+  /** 用户起的名称，用来分清给了谁。 */
+  name: text().notNull(),
+  /** key 的 SHA-256。原文只在新建时显示一次。 */
+  tokenHash: text().notNull().unique("agent_keys_token_hash"),
+  createdAt: moment().notNull().defaultNow(),
+  /** 最近一次使用，最多一分钟记一次。从来没有用过时为空。 */
+  lastUsedAt: moment(),
+});

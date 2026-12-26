@@ -1,9 +1,11 @@
 import { and, asc, desc, eq, ne } from "drizzle-orm";
+import { z } from "zod";
 import type { Transaction } from "../accounts/snapshots";
 import { startOfDay, toDay } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts, cashFlows } from "../db/schema";
+import { accounts, cashFlowCategory, cashFlows } from "../db/schema";
 import { Decimal } from "../decimal";
+import { RefusedError } from "../input";
 import type { DisplayCurrency, FlowCategory } from "./calculate";
 import { contributionsIn, listContributions, rangeOf } from "./invested";
 import { MarketData } from "./market-data";
@@ -149,6 +151,18 @@ export type FlowTarget =
   | { accountId: number; date: string }
   | { contribution: number };
 
+const id = z.number().int().positive();
+
+export const correctionRequest = z.object({
+  target: z.union([
+    z.object({ id }).strict(),
+    z.object({ accountId: id, date: z.iso.date() }).strict(),
+  ]),
+  category: z
+    .enum(cashFlowCategory.enumValues)
+    .describe("transfer 是投入或取出的钱，income 是收益或亏损，existing 是本来就有的资产。"),
+});
+
 /**
  * 更正自动识别的出入金属于哪一类。
  * 归类只决定当天的差额算投入、收益还是已有资产，不改变任何一天的资产。
@@ -161,10 +175,10 @@ export async function correctCashFlow(
   await db.transaction(async (tx) => {
     const found = "id" in target ? eq(cashFlows.id, target.id) : ofDay(target);
     const [flow] = await tx.select().from(cashFlows).where(found);
-    if (!flow) throw new Error("没有找到这条记录。");
+    if (!flow) throw new RefusedError("没有找到这条记录。");
     const { accountId, date, source } = flow;
     if (source === "initial" && category === "income") {
-      throw new Error("接入时的持仓不能算作收益。");
+      throw new RefusedError("接入时的持仓不能算作收益。");
     }
     // 先拿重算用的锁。否则后台正在重算时，两边会互相等对方手里的记录。
     await lockAccount(tx, accountId);
@@ -174,7 +188,7 @@ export async function correctCashFlow(
       .set({ category, corrected: true })
       .where(found)
       .returning({ id: cashFlows.id });
-    if (changed.length === 0) throw new Error("没有找到这条记录。");
+    if (changed.length === 0) throw new RefusedError("没有找到这条记录。");
     // 平台记录算在第一份包含它的快照那天，可能比记录的日期晚。
     const to = source === "platform" ? undefined : date;
     await recomputeAccount({ db: tx, findProvider }, accountId, { from: date, to });

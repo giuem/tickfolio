@@ -169,6 +169,13 @@
       "when": 1798292127393,
       "tag": "0023_account_quota",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798293768390,
+      "tag": "0024_agent_keys",
+      "breakpoints": true
     }
   ]
 }
