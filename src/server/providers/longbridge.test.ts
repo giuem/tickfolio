@@ -200,6 +200,26 @@ test("只有没有行情源的资产带价格，并给出平台总资产", async
   expect(requests[0]!.url.search).toBe("?currency=USD");
 });
 
+test("带上平台给出的成本价，没有给出的和期权不带", async () => {
+  const { cost_price: _, ...withoutCost } = stock("NOK.US", "1", "USD");
+  const { find } = await load({
+    ...replies,
+    ...holdings(
+      [
+        stock("700.HK", "650", "HKD"),
+        withoutCost,
+        { ...stock("5.HK", "1", "HKD"), cost_price: "" },
+        stock("AAPL261218C250000.US", "-2", "USD"),
+      ],
+      [{ ...fund, cost_net_asset_value: "11.8" }],
+    ),
+  });
+  const costs = ["00700", "NOK", "00005", "AAPL261218C00250000", "HK0000447943"].map((symbol) =>
+    find(symbol).unitCost?.toString(),
+  );
+  expect(costs).toEqual(["457.53", undefined, undefined, undefined, "11.8"]);
+});
+
 test("没有期权行情权限时仍然更新数量，并提醒用户", async () => {
   // 没有真实账户，不知道这个错误对应的状态码，两种都要能处理。
   for (const status of [200, 500]) {

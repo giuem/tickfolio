@@ -5,7 +5,7 @@ import { dailyValues, instruments, positions, prices, snapshots } from "../db/sc
 import { Decimal } from "../decimal";
 import type { DisplayCurrency } from "./calculate";
 import { categoryOf } from "./category";
-import { loadLots, totalQuantity } from "./holdings";
+import { loadLots, totalQuantity, unrealizedOf } from "./holdings";
 import { loadIncomes } from "./incomes";
 import type { MarketData } from "./market-data";
 import { baselineOf, type Range } from "./ranges";
@@ -193,6 +193,9 @@ export async function getInstrument(
     ...describe([...mine, ...past]),
     quantity: totalQuantity(legs),
     price: legs.find((leg) => leg.price)?.price ?? null,
+    unrealized: unrealizedOf(legs, (amount, code) =>
+      market.convert({ amount, currency: code }, through, currency),
+    ),
     /** 收到的分红，没有扣税。平台没有记录时是 0。 */
     dividends: Decimal.sum(0, ...dividends.map(({ amount }) => amount)),
     places: mine.map(row).toSorted((a, b) => b.value.cmp(a.value)),

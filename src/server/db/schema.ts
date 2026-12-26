@@ -203,6 +203,8 @@ export const positions = pgTable(
     quantity: numeric(),
     amount: numeric(),
     amountCurrency: text(),
+    /** 平台给出的每一份的成本，用资产的计价货币。平台没有给出时为空。 */
+    unitCost: numeric(),
     /** DeFi 仓位分组，普通持仓为空。 */
     groupKey: text(),
     groupName: text(),

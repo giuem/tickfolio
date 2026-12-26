@@ -185,7 +185,8 @@ function Content(props: { holdings: Holdings; hideDust: boolean }) {
         {(since) => (
           <p class="mt-1 text-caption text-muted">
             累计收益共 <Money value={props.holdings.total.gain} signed colored cents="normal" />
-            ，从 {formatDate(since())}算起，和按成本价算的盈亏不同。
+            ，从 {formatDate(since())}
+            算起，包括已经卖出的。未实现盈亏按平台给出的成本价计算，目前只有长桥和 IBKR 提供。
           </p>
         )}
       </Show>
@@ -260,6 +261,9 @@ function leftoverGroup({ total, cleared, unassigned }: Holdings["leftover"]): Gr
   ].filter((row) => row.gain !== "0" || row.dayGain !== "0");
   return rows.length > 0 ? [{ key: "leftover", label: "其他收益", ...total, rows }] : [];
 }
+
+/** 只有给出成本的平台才有。 */
+const unrealizedOf = (row: Asset | Leftover) => "legs" in row && row.unrealized;
 
 /** 有详情页的资产。 */
 const linkedId = (row: Asset | Leftover) => "legs" in row && row.instrumentId;
@@ -396,6 +400,28 @@ const createColumns = (by: () => Grouping): Column<Asset | Leftover, Group>[] =>
     group: (group) => (
       <Show when={group().dayGain}>
         {(value) => <Money value={value()} signed colored cents="normal" />}
+      </Show>
+    ),
+  },
+  {
+    header: "未实现盈亏",
+    sort: "unrealized",
+    numeric: true,
+    hideNarrow: "medium",
+    cell: (row) => (
+      <Show when={unrealizedOf(row())} fallback={<Nothing />}>
+        {(unrealized) => (
+          <>
+            <Money value={unrealized().gain} signed colored cents="normal" />
+            <Show when={unrealized().rate}>
+              {(rate) => (
+                <span class="block text-caption">
+                  <Percent value={rate()} signed colored />
+                </span>
+              )}
+            </Show>
+          </>
+        )}
       </Show>
     ),
   },

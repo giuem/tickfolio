@@ -140,6 +140,35 @@ describe("持仓", () => {
     expect(positions.every((position) => position.group === undefined)).toBe(true);
   });
 
+  test("成本价由总成本算出，期权和空头也是每一份的正数，没有勾选时为空", async () => {
+    const option = {
+      assetCategory: "OPT",
+      listingExchange: "CBOE",
+      multiplier: "100",
+      markPrice: "3.25",
+    };
+    const OpenPositions = [
+      position("AAPL", {
+        position: "50",
+        markPrice: "228.1",
+        positionValue: "11405",
+        costBasisMoney: "10000",
+      }),
+      position("AAPL  270115P00200000", {
+        ...option,
+        position: "-1",
+        positionValue: "-325",
+        costBasisMoney: "-410",
+      }),
+      position("MSFT", { position: "1", markPrice: "400", positionValue: "400" }),
+    ].join("");
+    const { positions } = await fetchReport(report(statement("U1", { ...margin, OpenPositions })));
+    const costs = positions
+      .filter(({ instrument }) => instrument.kind !== "cash")
+      .map((item) => ("unitCost" in item ? item.unitCost?.toString() : undefined));
+    expect(costs).toEqual(["200", "4.1", undefined]);
+  });
+
   test("期货只提醒，不按名义价值计入", async () => {
     const { warnings } = await fetchReport(sampleReport);
     expect(warnings).toEqual(["期货和差价合约只计盈亏，不单独列出：ESH7。"]);

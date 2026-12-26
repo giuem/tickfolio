@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CashFlowsRouteImport } from './routes/cash-flows'
+import { Route as IncomeRouteImport } from './routes/income'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogoutRouteImport } from './routes/logout'
 import { Route as SetupRouteImport } from './routes/setup'
@@ -32,6 +33,11 @@ const IndexRoute = IndexRouteImport.update({
 const CashFlowsRoute = CashFlowsRouteImport.update({
   id: '/cash-flows',
   path: '/cash-flows',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IncomeRoute = IncomeRouteImport.update({
+  id: '/income',
+  path: '/income',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -98,6 +104,7 @@ const SourcesAccountIdRoute = SourcesAccountIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
+  '/income': typeof IncomeRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
@@ -114,6 +121,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
+  '/income': typeof IncomeRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
@@ -131,6 +139,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/cash-flows': typeof CashFlowsRoute
+  '/income': typeof IncomeRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
   '/setup': typeof SetupRoute
@@ -149,6 +158,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/cash-flows'
+    | '/income'
     | '/login'
     | '/logout'
     | '/setup'
@@ -165,6 +175,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/cash-flows'
+    | '/income'
     | '/login'
     | '/logout'
     | '/setup'
@@ -181,6 +192,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/cash-flows'
+    | '/income'
     | '/login'
     | '/logout'
     | '/setup'
@@ -198,6 +210,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CashFlowsRoute: typeof CashFlowsRoute
+  IncomeRoute: typeof IncomeRoute
   LoginRoute: typeof LoginRoute
   LogoutRoute: typeof LogoutRoute
   SetupRoute: typeof SetupRoute
@@ -226,6 +239,13 @@ declare module '@tanstack/solid-router' {
       path: '/cash-flows'
       fullPath: '/cash-flows'
       preLoaderRoute: typeof CashFlowsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/income': {
+      id: '/income'
+      path: '/income'
+      fullPath: '/income'
+      preLoaderRoute: typeof IncomeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -318,6 +338,7 @@ declare module '@tanstack/solid-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CashFlowsRoute: CashFlowsRoute,
+  IncomeRoute: IncomeRoute,
   LoginRoute: LoginRoute,
   LogoutRoute: LogoutRoute,
   SetupRoute: SetupRoute,

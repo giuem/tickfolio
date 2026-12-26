@@ -6,7 +6,7 @@ import { Show, createMemo } from "solid-js";
 import { useDisplay } from "./display";
 import { type Direction, formatMoney, formatPercent } from "./format";
 import { Money } from "./money";
-import { type MonthPoint, layoutMonthChart, monthTicks } from "./month-chart-data";
+import { type MonthPoint, layoutMonthChart, monthLabel, monthTicks } from "./month-chart-data";
 import { Percent } from "./percent";
 import { TimeChart } from "./time-chart";
 
@@ -101,11 +101,6 @@ function defineMonthChart(months: readonly MonthPoint[]) {
     },
   });
 }
-
-const monthLabel = (month: string) => {
-  const [year, number] = month.split("-");
-  return `${year} 年 ${Number(number)} 月`;
-};
 
 interface MonthChartProps {
   months: readonly MonthPoint[];

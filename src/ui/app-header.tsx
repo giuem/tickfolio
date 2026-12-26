@@ -9,6 +9,7 @@ const pages = [
   { to: "/", label: "总览" },
   { to: "/holdings", label: "持仓" },
   { to: "/cash-flows", label: "出入金" },
+  { to: "/income", label: "分红" },
   { to: "/sources", label: "数据源" },
   { to: "/settings", label: "设置" },
 ] as const;

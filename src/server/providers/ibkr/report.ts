@@ -86,6 +86,8 @@ const openPositions = section({
     position: decimalString,
     markPrice: decimalString,
     positionValue: decimalString,
+    // 没有勾选时不显示成本，不影响其他内容。
+    costBasisMoney: optionalAmount,
   }),
   detail: { level: "SUMMARY", option: "Summary" },
 });
@@ -259,7 +261,11 @@ function readPositions(statement: XmlElement, nav: NetAssetValue | undefined) {
     // 债券按面值的百分比报价，单价要用市值折算。
     const isBond = row.assetCategory === "BOND" || row.assetCategory === "BILL";
     const price = isBond ? row.positionValue.div(quantity) : row.markPrice;
-    return [{ instrument: found.instrument, quantity, price }];
+    // 总成本除以数量，期权和债券就不用区分单位。文档没有说明空头的正负号，成本单价都当作正数。
+    const unitCost = row.costBasisMoney.isZero()
+      ? undefined
+      : row.costBasisMoney.div(quantity).abs();
+    return [{ instrument: found.instrument, quantity, price, unitCost }];
   });
   return { positions, settled };
 }

@@ -160,6 +160,22 @@ function Figures(props: { detail: Detail }) {
           <Money value={props.detail.gain} signed colored />
         </Figure>
       </dl>
+      <Show when={props.detail.unrealized}>
+        {(unrealized) => (
+          <p class="mt-3">
+            成本价 {formatRounded(unrealized().unitCost.value)} {unrealized().unitCost.currency}
+            ，未实现盈亏 <Money value={unrealized().gain} signed colored />
+            <Show when={unrealized().rate}>
+              {(rate) => (
+                <>
+                  （<Percent value={rate()} signed colored />）
+                </>
+              )}
+            </Show>
+            <span class="text-caption text-muted"> 按平台给出的成本计算</span>
+          </p>
+        )}
+      </Show>
       <p class="mt-2 text-caption text-muted">
         累计收益从 {formatDate(props.detail.since)}
         算起，按每天的收盘价计算，不含分红，也不含买卖当天的价差。

@@ -163,6 +163,8 @@ const security = z.object({
   symbol_name: z.string(),
   currency: z.string(),
   quantity: decimalString,
+  /** 平均成本或摊薄成本，由用户在长桥里选。官方示例里有的持仓没有这一项。 */
+  cost_price: price.optional(),
 });
 const stockChannels = list(z.object({ stock_info: nested(security) }));
 
@@ -178,6 +180,7 @@ const fundChannels = list(
           currency: z.string(),
           holding_units: optionalDecimal,
           current_net_asset_value: price,
+          cost_net_asset_value: price.optional(),
         })
         .transform((fund, ctx) => {
           const isin = (fund.symbol ?? fund.counter_id)?.split("/").at(-1);
@@ -250,7 +253,7 @@ async function loadSecurities(ctx: Context<Credentials>) {
     ...(await loadQuotes(ctx, "/v1/quote/quotes", symbolsOf("stock"))),
   ];
   const quoteOf = new Map(found.map((quote) => [quote.symbol, quote]));
-  return items.map(({ symbol, quantity, instrument }) => {
+  return items.map(({ symbol, quantity, instrument, cost_price }) => {
     const quote = quoteOf.get(symbol);
     // 美股期权一张通常是 100 股，拆股后的特殊合约以行情里的乘数为准。
     const multiplier = quote?.option_extend?.contract_multiplier ?? 100;
@@ -258,6 +261,8 @@ async function loadSecurities(ctx: Context<Credentials>) {
       instrument,
       quantity: instrument.kind === "option" ? quantity.times(multiplier) : quantity,
       price: quote?.last_done,
+      // 文档没有说明期权的成本是按一股还是一张，不确定时不显示。
+      unitCost: instrument.kind === "option" ? undefined : cost_price,
     };
   });
 }
@@ -278,6 +283,7 @@ async function loadFunds(ctx: Context<Credentials>) {
       instrument: fundInstrument(fund.isin, fund.symbol_name, fund.currency),
       quantity: fund.holding_units ?? new Decimal(0),
       price: fund.current_net_asset_value,
+      unitCost: fund.cost_net_asset_value,
     }));
 }
 

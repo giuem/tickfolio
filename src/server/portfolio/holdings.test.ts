@@ -575,3 +575,49 @@ test("按币种和资产看分布，稳定币算美元，仓位里的代币算�
     "其他 50",
   ]);
 });
+
+test("未实现盈亏按平台的成本算，拆股后总成本不变，有一处没有成本时不显示", async () => {
+  const portfolio = await createPortfolio("2026-12-10");
+  const [first, second] = [await portfolio.connect("甲"), await portfolio.connect("乙")];
+  const withCost = (instrument: InstrumentRef, quantity: string, unitCost: string) => ({
+    ...holding(instrument, quantity),
+    unitCost: new Decimal(unitCost),
+  });
+  await first.hold(at("2026-12-08"), [
+    withCost(apple, "10", "300"),
+    withCost(tencent, "78", "90"),
+    withCost(tesla, "-2", "250"),
+    withCost(bitcoin, "1", "-5"),
+    holding(ether, "1"),
+  ]);
+  await second.hold(at("2026-12-08"), [withCost(apple, "10", "500"), holding(tencent, "1")]);
+  await portfolio.setPrices(apple, { "2026-12-08": "400", "2026-12-10": "110" });
+  await portfolio.setPrices(tencent, { "2026-12-10": "100" });
+  await portfolio.setPrices(tesla, { "2026-12-10": "300" });
+  await portfolio.setPrices(bitcoin, { "2026-12-10": "20" });
+  await portfolio.setPrices(ether, { "2026-12-10": "3000" });
+  const [row] = await portfolio.db.select().from(instruments).where(eq(instruments.symbol, "AAPL"));
+  await portfolio.db
+    .insert(splits)
+    .values({ instrumentId: row!.id, effectiveAt: at("2026-12-09", "22:30"), ratio: "4" });
+  await first.recompute();
+  await second.recompute();
+  const { merged, assets } = await readText(portfolio);
+  const of = (rows: typeof assets, name: string, account = "甲") =>
+    rows.find((asset) => asset.name === name && asset.accountName.includes(account))!.unrealized;
+  // 成本 3000 + 5000，现在 80 股，每股 110。
+  expect(of(merged, "苹果")).toEqual({
+    gain: "800",
+    rate: "0.1",
+    unitCost: { value: "100", currency: "USD" },
+  });
+  expect(of(assets, "苹果")).toMatchObject({ gain: "1400", unitCost: { value: "75" } });
+  // 780 港元。
+  expect(of(assets, "腾讯控股")).toMatchObject({ gain: "100", rate: "0.111111" });
+  expect(of(merged, "腾讯控股")).toBeNull();
+  // 250 卖空，涨到 300，亏 100。
+  expect(of(assets, "特斯拉")).toMatchObject({ gain: "-100", rate: "-0.2" });
+  // 摊薄成本是负数，比例没有意义。
+  expect(of(assets, "BTC")).toMatchObject({ gain: "25", rate: null });
+  expect(of(assets, "ETH")).toBeNull();
+});

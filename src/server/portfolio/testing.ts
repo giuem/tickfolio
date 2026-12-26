@@ -48,7 +48,9 @@ export async function createPortfolio(today: string) {
   const deps: RecomputeDeps = {
     db,
     findProvider: (id) =>
-      id === "recorded" ? provider : { ...provider, id, fetchCashFlows: undefined },
+      id === "recorded"
+        ? provider
+        : { ...provider, id, fetchCashFlows: undefined, fetchIncomes: undefined },
   };
 
   return {

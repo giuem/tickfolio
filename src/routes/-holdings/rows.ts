@@ -1,13 +1,15 @@
 import { Decimal } from "decimal.js";
 import type { Sorting } from "~/ui/table";
 
-export const SORT_KEYS = ["value", "day", "gain"] as const;
+export const SORT_KEYS = ["value", "day", "unrealized", "gain"] as const;
 export type SortKey = (typeof SORT_KEYS)[number];
 
 interface Sortable {
   value: string;
   /** 今天新买入的没有涨跌幅。 */
   dayRate: string | null;
+  /** 平台没有给出成本时为空。 */
+  unrealized: { gain: string } | null;
   gain: string;
 }
 
@@ -15,6 +17,7 @@ const pick: Record<SortKey, (row: Sortable) => string | null> = {
   value: (row) => row.value,
   // 这一列显示的是涨跌幅，所以按涨跌幅排。
   day: (row) => row.dayRate,
+  unrealized: (row) => row.unrealized?.gain ?? null,
   gain: (row) => row.gain,
 };
 

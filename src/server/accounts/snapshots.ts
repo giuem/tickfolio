@@ -60,7 +60,13 @@ function mergePositions(items: ProviderPosition[], idOf: (ref: InstrumentRef) =>
 
 function add(a: ProviderPosition, b: ProviderPosition): ProviderPosition {
   if ("quantity" in a && "quantity" in b) {
-    return { ...a, quantity: a.quantity.plus(b.quantity), price: a.price ?? b.price };
+    const quantity = a.quantity.plus(b.quantity);
+    // 有一处不知道成本，合起来的也就不知道。
+    const unitCost =
+      a.unitCost && b.unitCost && !quantity.isZero()
+        ? a.quantity.times(a.unitCost).plus(b.quantity.times(b.unitCost)).div(quantity)
+        : undefined;
+    return { ...a, quantity, price: a.price ?? b.price, unitCost };
   }
   if ("amount" in a && "amount" in b && a.amountCurrency === b.amountCurrency) {
     return { ...a, amount: a.amount.plus(b.amount) };
@@ -96,10 +102,11 @@ export async function writeSnapshot(
       const { amount, amountCurrency } = position;
       return { ...shared, amount: amount.toString(), amountCurrency };
     }
-    const { quantity, price, instrument } = position;
+    const { quantity, price, unitCost, instrument } = position;
     return {
       ...shared,
       quantity: quantity.toString(),
+      unitCost: unitCost?.toString(),
       ...(price && {
         amount: quantity.times(price).toString(),
         amountCurrency: instrument.currency,

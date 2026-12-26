@@ -46,7 +46,7 @@ export function layoutMonthChart(months: readonly MonthPoint[], slot: number) {
 }
 
 /** 月份标签。从最后一个月往前，隔几个月写一个。 */
-export function monthTicks(months: readonly MonthPoint[], count: number) {
+export function monthTicks(months: readonly Pick<MonthPoint, "month">[], count: number) {
   const step = Math.ceil(months.length / count);
   return months.flatMap(({ month }, index) => {
     if ((months.length - 1 - index) % step !== 0) return [];
@@ -54,3 +54,8 @@ export function monthTicks(months: readonly MonthPoint[], count: number) {
     return [{ index, label: `${year}/${Number(number)}` }];
   });
 }
+
+export const monthLabel = (month: string) => {
+  const [year, number] = month.split("-");
+  return `${year} 年 ${Number(number)} 月`;
+};

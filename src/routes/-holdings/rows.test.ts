@@ -1,12 +1,12 @@
 import { expect, test } from "vite-plus/test";
-import { matchesSearch, sortRows } from "./rows";
+import { type SortKey, matchesSearch, sortRows } from "./rows";
 
 const rows = [
-  { name: "甲", value: "900", dayRate: "-0.02", gain: "5" },
-  { name: "乙", value: "10000", dayRate: null, gain: "-30" },
-  { name: "丙", value: "80", dayRate: "0.1", gain: "0" },
+  { name: "甲", value: "900", dayRate: "-0.02", unrealized: { gain: "7" }, gain: "5" },
+  { name: "乙", value: "10000", dayRate: null, unrealized: { gain: "12" }, gain: "-30" },
+  { name: "丙", value: "80", dayRate: "0.1", unrealized: null, gain: "0" },
 ];
-const order = (by: "value" | "day" | "gain", ascending = false) =>
+const order = (by: SortKey, ascending = false) =>
   sortRows(rows, { by, ascending })
     .map(({ name }) => name)
     .join("");
@@ -17,6 +17,8 @@ test("按数值大小排，没有涨跌幅的总在最后", () => {
   expect(order("day")).toBe("丙甲乙");
   expect(order("day", true)).toBe("甲丙乙");
   expect(order("gain")).toBe("甲丙乙");
+  expect(order("unrealized")).toBe("乙甲丙");
+  expect(order("unrealized", true)).toBe("甲乙丙");
 });
 
 test("搜索名称、代码、账户和仓位里的代币", () => {

@@ -97,6 +97,7 @@ function loadPositions(tx: Transaction, day: string, scope: Scope) {
       quantity: positions.quantity,
       amount: positions.amount,
       amountCurrency: positions.amountCurrency,
+      unitCost: positions.unitCost,
       groupKey: positions.groupKey,
     })
     .from(accounts)
@@ -141,6 +142,8 @@ export interface Leg {
   quantity: Decimal | null;
   /** 用资产的计价货币，和持有多少无关，所以隐藏金额时也照常显示。现金没有单价。 */
   price: { value: string; currency: string } | null;
+  /** 总成本，用 price 的货币。平台没有给出，或者没有价格时为空。 */
+  cost: Decimal | null;
 }
 
 /** 某个账户在某一处持有的某个资产。 */
@@ -214,7 +217,10 @@ export async function loadLots(
     if (!row.value.isZero()) {
       // 刚写入新快照、还没有重算完时，已经卖掉的资产还有金额，先当作持有。
       const { symbol } = instrument;
-      lots.push({ ...lot, legs: [{ symbol, value: row.value, quantity: null, price: null }] });
+      lots.push({
+        ...lot,
+        legs: [{ symbol, value: row.value, quantity: null, price: null, cost: null }],
+      });
     } else if (row.groupKey && openGroups.has(`${row.accountId}/${row.groupKey}`)) {
       // 还清的借款、领走的奖励，收益仍属于还开着的仓位。
       lots.push({ ...lot, legs: [] });
@@ -226,7 +232,7 @@ export async function loadLots(
     const { accountId, instrumentId, groupKey } = places[0]!;
     const instrument = instrumentOf.get(instrumentId)!;
     const quote = instrument.kind === "cash" ? undefined : market.quote(instrumentId, through);
-    const legs = places.map(({ takenAt, amountCurrency, ...place }): Leg => {
+    const legs = places.map(({ takenAt, amountCurrency, unitCost, ...place }): Leg => {
       const quantity = place.quantity === null ? null : new Decimal(place.quantity);
       const amount = place.amount === null ? null : new Decimal(place.amount);
       const holding = { instrumentId, quantity, amount, amountCurrency };
@@ -240,6 +246,11 @@ export async function loadLots(
             : quantity,
         price:
           quantity && quote ? { value: quote.price.toString(), currency: quote.currency } : null,
+        // 用快照那一刻的数量，所以拆股不影响总成本。
+        cost:
+          quantity && unitCost && quote?.currency === instrument.currency
+            ? quantity.times(unitCost)
+            : null,
       };
     });
     lots.push({
@@ -293,6 +304,35 @@ export function totalQuantity(legs: readonly Leg[]) {
   return Decimal.sum(...legs.map(({ quantity }) => quantity!));
 }
 
+/**
+ * 按平台给出的成本算的盈亏。有一处不知道成本时为空，因为只算一部分会让人误解。
+ * 金额按今天的汇率换算，所以不含持有期间的汇率变化。
+ */
+export function unrealizedOf(
+  legs: readonly Leg[],
+  convert: (amount: Decimal, currency: string) => Decimal | undefined,
+) {
+  const quantity = totalQuantity(legs);
+  const price = legs[0]?.price;
+  if (!quantity || quantity.isZero() || !price || legs.some(({ cost }) => cost === null)) {
+    return null;
+  }
+  const cost = Decimal.sum(...legs.map((leg) => leg.cost!));
+  const profit = quantity.times(price.value).minus(cost);
+  const gain = convert(profit, price.currency);
+  if (!gain) return null;
+  return {
+    gain,
+    /** 相对成本的比例。摊薄成本可能不是正数，这时没有意义。空头的数量和成本都是负数。 */
+    rate: cost.div(quantity).gt(0) ? ratio(profit, cost) : null,
+    /** 每一份的成本，是公开价格的货币。和单价一样不隐藏。 */
+    unitCost: {
+      value: cost.div(quantity).toSignificantDigits(8).toString(),
+      currency: price.currency,
+    },
+  };
+}
+
 /** 当前持仓。不论怎么分组，合计都和总览一致。 */
 export async function getHoldings(
   tx: Transaction,
@@ -303,7 +343,9 @@ export async function getHoldings(
   const { period, through, market, accountName, lots, cleared, unassigned, total, describe } =
     await loadLots(tx, currency, scope, loaded);
 
-  const oneDollar = market.convert({ amount: new Decimal(1), currency: "USD" }, through, currency);
+  const convert = (amount: Decimal, code: string) =>
+    market.convert({ amount, currency: code }, through, currency);
+  const oneDollar = convert(new Decimal(1), "USD");
   /** 没有价格的不算。DeFi 仓位看每一种代币，因为存款和借款可能刚好抵消。 */
   const isDust = (legs: readonly Pick<Leg, "value">[]) =>
     oneDollar !== undefined &&
@@ -338,8 +380,13 @@ export async function getHoldings(
           /** DeFi 仓位由几种代币组成，写在 legs 里。 */
           quantity: group ? null : totalQuantity(legs),
           price: group ? null : (legs.find((leg) => leg.price)?.price ?? null),
+          unrealized: group ? null : unrealizedOf(legs, convert),
           /** DeFi 仓位里的代币，按金额从高到低。普通资产为空。 */
-          legs: group ? legs.toSorted((a, b) => (b.value ?? ZERO).cmp(a.value ?? ZERO)) : [],
+          legs: group
+            ? legs
+                .toSorted((a, b) => (b.value ?? ZERO).cmp(a.value ?? ZERO))
+                .map(({ cost: _cost, ...leg }) => leg)
+            : [],
         };
       })
       .toSorted((a, b) => b.value.cmp(a.value));

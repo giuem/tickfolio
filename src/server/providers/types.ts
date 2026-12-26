@@ -17,6 +17,8 @@ export type ProviderPosition = {
       quantity: Decimal;
       /** 平台给出的单价，用资产的计价货币。没有行情源的资产靠它估值。 */
       price?: Decimal;
+      /** 平台给出的每一份的成本，用资产的计价货币。怎么算由平台决定，例如平均成本或摊薄成本。 */
+      unitCost?: Decimal;
     }
   | { amount: Decimal; amountCurrency: string }
 );
