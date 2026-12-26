@@ -143,16 +143,20 @@ test("停止时抛出的错误记为中断，一部分成功的单独区分", as
   const query = { page: 1, pageSize: 2 };
   const all = await db.transaction((tx) => listRuns(tx, { ...query, onlyFailed: true, page: 9 }));
   expect(all).toMatchObject({
-    count: 3,
-    page: 2,
-    runs: [{ outcome: "partial", done: 3, failed: 3, error: "A、C：连不上。\nB：没有数据。" }],
+    count: 2,
+    page: 1,
+    runs: [
+      // 没有归类的错误可能带有凭证，不展示原文。
+      { outcome: "failure", error: "更新时出现意外错误，稍后会重试。" },
+      { outcome: "partial", done: 3, failed: 3, error: "A、C：连不上。\nB：没有数据。" },
+    ],
   });
-  const { runs } = await db.transaction((tx) => listRuns(tx, { ...query, onlyFailed: false }));
-  expect(runs).toMatchObject([
-    { outcome: "interrupted", error: null },
-    // 没有归类的错误可能带有凭证，不展示原文。
-    { outcome: "failure", error: "更新时出现意外错误，稍后会重试。" },
-  ]);
+  const first = await db.transaction((tx) => listRuns(tx, { ...query, onlyFailed: false }));
+  expect(first).toMatchObject({
+    count: 3,
+    pageCount: 2,
+    runs: [{ outcome: "interrupted", error: null }, { outcome: "failure" }],
+  });
 });
 
 test("运行记录保留 14 天", async () => {

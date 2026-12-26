@@ -53,20 +53,22 @@ function stateOf({ busy, last }: Pick<JobStatus["rates"], "busy" | "last">) {
   };
 }
 
+/** 只列有问题的账户，其余的在数据源页看。 */
 function syncGroup({ accounts, nextAt, last }: JobStatus["sync"]): TaskGroup {
-  const rows = accounts.map((account): StatusRow => {
-    const needsReconnect = account.status === "reauth_required";
-    const isDisabled = account.status === "disabled";
-    const isProblem = !isDisabled && (needsReconnect || account.lastError !== undefined);
-    const settled = needsReconnect ? "需要重新连接" : isProblem ? "更新失败" : "正常";
+  const failing = accounts.filter(
+    ({ status, lastError }) =>
+      status === "reauth_required" || (status === "active" && lastError !== undefined),
+  );
+  const rows = failing.map((account): StatusRow => {
+    const settled = account.status === "reauth_required" ? "需要重新连接" : "更新失败";
     return {
       key: `sync-${account.id}`,
       name: account.name,
       platform: account.providerId,
       busy: account.busy,
-      state: account.busy ? "正在更新…" : isDisabled ? "已停用" : settled,
-      isProblem: isProblem && !account.busy,
-      reason: isProblem ? account.lastError : undefined,
+      state: account.busy ? "正在更新…" : settled,
+      isProblem: !account.busy,
+      reason: account.lastError,
       lastAt: account.lastSuccessAt,
       nextAt: account.nextAt,
       actions: account.canSync
@@ -80,14 +82,15 @@ function syncGroup({ accounts, nextAt, last }: JobStatus["sync"]): TaskGroup {
         : [],
     };
   });
-  const busy = rows.filter((row) => row.busy).length;
+  const busy = accounts.filter((account) => account.busy).length;
   const problems = rows.filter((row) => row.isProblem).length;
   return {
     key: "sync",
+    note: accounts.length > 0 ? `${accounts.length} 个账户` : undefined,
     rows,
     busy: busy > 0,
     state:
-      rows.length === 0
+      accounts.length === 0
         ? "没有需要同步的账户"
         : busy > 0
           ? `正在更新 ${busy} 个`
@@ -98,7 +101,7 @@ function syncGroup({ accounts, nextAt, last }: JobStatus["sync"]): TaskGroup {
     lastAt: last?.at,
     nextAt,
     actions: accounts.some(({ status }) => status === "active")
-      ? [{ label: "全部更新", action: { type: "sync-all" }, disabled: busy === rows.length }]
+      ? [{ label: "全部更新", action: { type: "sync-all" }, disabled: busy === accounts.length }]
       : [],
   };
 }

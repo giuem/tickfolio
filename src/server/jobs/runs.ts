@@ -116,7 +116,7 @@ export async function ratesFailingSince(tx: Transaction) {
 
 export interface RunFilter {
   kind?: JobKind;
-  /** 只看没有完全成功的。 */
+  /** 只看失败和部分失败的。中断的会自动重新执行，不算失败。 */
   onlyFailed: boolean;
   page: number;
   pageSize: number;
@@ -126,7 +126,7 @@ export interface RunFilter {
 export async function listRuns(tx: Transaction, filter: RunFilter) {
   const where = and(
     filter.kind && eq(jobRuns.kind, filter.kind),
-    filter.onlyFailed ? inArray(jobRuns.outcome, ["partial", "failure", "interrupted"]) : undefined,
+    filter.onlyFailed ? inArray(jobRuns.outcome, ["partial", "failure"]) : undefined,
   );
   const count = await tx.$count(jobRuns, where);
   const pageCount = Math.max(1, Math.ceil(count / filter.pageSize));

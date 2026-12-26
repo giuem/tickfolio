@@ -29,12 +29,13 @@ const kinds = ["sync", "backfill", "prices", "rates", "recompute"] as const;
 export const Route = createFileRoute("/settings/jobs")({
   validateSearch: z.object({
     kind: z.enum(kinds).optional().catch(undefined),
-    failed: z.boolean().optional().catch(undefined),
+    /** 包括成功和中断的。平时只列失败的，否则会被大量成功的淹没。 */
+    all: z.boolean().optional().catch(undefined),
     page: z.number().int().positive().optional().catch(undefined),
   }),
-  loaderDeps: ({ search: { kind, failed, page } }) => ({
+  loaderDeps: ({ search: { kind, all, page } }) => ({
     kind,
-    onlyFailed: failed ?? false,
+    onlyFailed: !all,
     page: page ?? 1,
   }),
   loader: ({ deps }) => loadJobs({ data: deps }),
@@ -209,7 +210,7 @@ function History() {
   const navigate = useNavigate();
   const history = () => data().history;
   /** 换了筛选条件就回到第一页。 */
-  const change = (next: { kind?: (typeof kinds)[number]; failed?: boolean; page?: number }) =>
+  const change = (next: { kind?: (typeof kinds)[number]; all?: boolean; page?: number }) =>
     navigate({
       to: "/settings/jobs",
       search: { ...search(), page: undefined, ...next },
@@ -218,7 +219,7 @@ function History() {
   return (
     <section class="mt-10">
       <h2 class="text-title font-semibold">运行记录</h2>
-      <p class="mt-1 text-muted">保留 14 天。</p>
+      <p class="mt-1 text-muted">保留 14 天，平时只列失败的。</p>
       <div class="mt-3 mb-2 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div class="max-w-full overflow-x-auto">
           <Segmented
@@ -229,12 +230,15 @@ function History() {
           />
         </div>
         <Checkbox
-          label="只看没有完全成功的"
-          checked={search().failed ?? false}
-          onChange={(failed) => change({ failed: failed || undefined })}
+          label="包括成功和中断的"
+          checked={search().all ?? false}
+          onChange={(all) => change({ all: all || undefined })}
         />
       </div>
-      <Show when={history().count > 0} fallback={<p class="text-muted">没有符合条件的记录。</p>}>
+      <Show
+        when={history().count > 0}
+        fallback={<p class="text-muted">{search().all ? "没有记录。" : "没有失败的记录。"}</p>}
+      >
         <Table
           label="运行记录"
           columns={runColumns(() => data().now)}
