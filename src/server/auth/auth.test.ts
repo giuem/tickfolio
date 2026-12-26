@@ -1,10 +1,18 @@
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { createTestDb } from "../db/testing";
 import { sessions } from "../db/schema";
 import { checkAccess } from "./guard";
 import { handleChangePassword, handleLogin, handleLogout, handleSetup } from "./handlers";
 import { LoginLimiter } from "./limiter";
 import { getAuthState } from "./session";
+
+// 正式的强度每次要算几百毫秒。这里测的是登录流程，用最低强度。正式强度由 scripts/check-login.sh 在镜像里验证。
+vi.mock("node:crypto", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:crypto")>();
+  const argon2: typeof original.argon2 = (algorithm, parameters, callback) =>
+    original.argon2(algorithm, { ...parameters, memory: 8, passes: 1 }, callback);
+  return { ...original, argon2 };
+});
 
 const PASSWORD = "correct-horse";
 

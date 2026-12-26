@@ -1,0 +1,33 @@
+name: Dockerfile
+
+# CI 用现成的产物构建镜像，不经过 Dockerfile 的 build 阶段。
+# 自己部署时会完整构建一次，所以相关文件变化时在这里检查。
+on:
+  pull_request:
+    paths: &paths
+      - .github/workflows/dockerfile.yml
+      - Dockerfile
+      - .dockerignore
+      - .node-version
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - vite.config.ts
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dockerfile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: docker build .
