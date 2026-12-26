@@ -13,7 +13,7 @@ const tabs = [
   { to: "/settings", label: "API key" },
   { to: "/settings/agents", label: "AI 助手" },
   { to: "/settings/jobs", label: "后台任务" },
-  { to: "/settings/password", label: "密码" },
+  { to: "/settings/login", label: "登录" },
 ] as const;
 
 function SettingsLayout() {

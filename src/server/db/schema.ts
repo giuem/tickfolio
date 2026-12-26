@@ -465,3 +465,20 @@ export const agentKeys = pgTable("agent_keys", {
   /** 最近一次使用，最多一分钟记一次。从来没有用过时为空。 */
   lastUsedAt: moment(),
 });
+
+/** 登录用的 passkey。这里只有公钥，私钥在用户的设备上。 */
+export const passkeys = pgTable("passkeys", {
+  id: id(),
+  /** 用户起的名称，用来分清是哪台设备。 */
+  name: text().notNull(),
+  /** 添加时浏览器打开的地址，例如 https://portfolio.example.com。只能在这个地址登录。 */
+  origin: text().notNull(),
+  /** 设备给出的编号，base64url。 */
+  credentialId: text().notNull().unique("passkeys_credential_id"),
+  /** COSE 格式的公钥，base64url。 */
+  publicKey: text().notNull(),
+  /** 设备报告的使用次数，变小说明私钥可能被复制过。很多设备始终是 0。 */
+  counter: bigint({ mode: "number" }).notNull(),
+  createdAt: moment().notNull().defaultNow(),
+  lastUsedAt: moment(),
+});

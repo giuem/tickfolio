@@ -32,7 +32,12 @@ export default defineConfig({
     : [
         tailwindcss(),
         // 构建时把静态资源压好，浏览器支持时直接发压缩过的文件。
-        nitro({ plugins: ["src/server/startup.ts"], compressPublicAssets: true }),
+        nitro({
+          plugins: ["src/server/startup.ts"],
+          compressPublicAssets: true,
+          // 它的依赖要求先加载 reflect-metadata，打包分块后顺序会乱，启动就报错。所以不打包，原样复制到产物里。
+          traceDeps: ["@simplewebauthn/server"],
+        }),
         tanstackStart(),
         solid({ ssr: true }),
       ],

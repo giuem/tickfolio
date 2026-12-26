@@ -25,9 +25,11 @@ import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as SettingsAgentsRouteImport } from './routes/settings.agents'
 import { Route as SettingsJobsRouteImport } from './routes/settings.jobs'
-import { Route as SettingsPasswordRouteImport } from './routes/settings.password'
+import { Route as SettingsLoginRouteImport } from './routes/settings.login'
 import { Route as SourcesIndexRouteImport } from './routes/sources.index'
 import { Route as SourcesAccountIdRouteImport } from './routes/sources.$accountId'
+import { Route as ApiPasskeyLoginRouteImport } from './routes/api/passkey.login'
+import { Route as ApiPasskeyOptionsRouteImport } from './routes/api/passkey.options'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -109,9 +111,9 @@ const SettingsJobsRoute = SettingsJobsRouteImport.update({
   path: '/jobs',
   getParentRoute: () => SettingsRoute,
 } as any)
-const SettingsPasswordRoute = SettingsPasswordRouteImport.update({
-  id: '/password',
-  path: '/password',
+const SettingsLoginRoute = SettingsLoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SourcesIndexRoute = SourcesIndexRouteImport.update({
@@ -122,6 +124,16 @@ const SourcesIndexRoute = SourcesIndexRouteImport.update({
 const SourcesAccountIdRoute = SourcesAccountIdRouteImport.update({
   id: '/sources/$accountId',
   path: '/sources/$accountId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPasskeyLoginRoute = ApiPasskeyLoginRouteImport.update({
+  id: '/api/passkey/login',
+  path: '/api/passkey/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPasskeyOptionsRoute = ApiPasskeyOptionsRouteImport.update({
+  id: '/api/passkey/options',
+  path: '/api/passkey/options',
   getParentRoute: () => rootRouteImport,
 } as any)
 
@@ -140,11 +152,13 @@ export interface FileRoutesByFullPath {
   '/oauth/callback': typeof OauthCallbackRoute
   '/settings/agents': typeof SettingsAgentsRoute
   '/settings/jobs': typeof SettingsJobsRoute
-  '/settings/password': typeof SettingsPasswordRoute
+  '/settings/login': typeof SettingsLoginRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
   '/holdings/': typeof HoldingsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/sources/': typeof SourcesIndexRoute
+  '/api/passkey/login': typeof ApiPasskeyLoginRoute
+  '/api/passkey/options': typeof ApiPasskeyOptionsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -160,11 +174,13 @@ export interface FileRoutesByTo {
   '/oauth/callback': typeof OauthCallbackRoute
   '/settings/agents': typeof SettingsAgentsRoute
   '/settings/jobs': typeof SettingsJobsRoute
-  '/settings/password': typeof SettingsPasswordRoute
+  '/settings/login': typeof SettingsLoginRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
   '/holdings': typeof HoldingsIndexRoute
   '/settings': typeof SettingsIndexRoute
   '/sources': typeof SourcesIndexRoute
+  '/api/passkey/login': typeof ApiPasskeyLoginRoute
+  '/api/passkey/options': typeof ApiPasskeyOptionsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -182,11 +198,13 @@ export interface FileRoutesById {
   '/oauth/callback': typeof OauthCallbackRoute
   '/settings/agents': typeof SettingsAgentsRoute
   '/settings/jobs': typeof SettingsJobsRoute
-  '/settings/password': typeof SettingsPasswordRoute
+  '/settings/login': typeof SettingsLoginRoute
   '/sources/$accountId': typeof SourcesAccountIdRoute
   '/holdings/': typeof HoldingsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/sources/': typeof SourcesIndexRoute
+  '/api/passkey/login': typeof ApiPasskeyLoginRoute
+  '/api/passkey/options': typeof ApiPasskeyOptionsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -205,11 +223,13 @@ export interface FileRouteTypes {
     | '/oauth/callback'
     | '/settings/agents'
     | '/settings/jobs'
-    | '/settings/password'
+    | '/settings/login'
     | '/sources/$accountId'
     | '/holdings/'
     | '/settings/'
     | '/sources/'
+    | '/api/passkey/login'
+    | '/api/passkey/options'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -225,11 +245,13 @@ export interface FileRouteTypes {
     | '/oauth/callback'
     | '/settings/agents'
     | '/settings/jobs'
-    | '/settings/password'
+    | '/settings/login'
     | '/sources/$accountId'
     | '/holdings'
     | '/settings'
     | '/sources'
+    | '/api/passkey/login'
+    | '/api/passkey/options'
   id:
     | '__root__'
     | '/'
@@ -246,11 +268,13 @@ export interface FileRouteTypes {
     | '/oauth/callback'
     | '/settings/agents'
     | '/settings/jobs'
-    | '/settings/password'
+    | '/settings/login'
     | '/sources/$accountId'
     | '/holdings/'
     | '/settings/'
     | '/sources/'
+    | '/api/passkey/login'
+    | '/api/passkey/options'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -269,6 +293,8 @@ export interface RootRouteChildren {
   SourcesAccountIdRoute: typeof SourcesAccountIdRoute
   HoldingsIndexRoute: typeof HoldingsIndexRoute
   SourcesIndexRoute: typeof SourcesIndexRoute
+  ApiPasskeyLoginRoute: typeof ApiPasskeyLoginRoute
+  ApiPasskeyOptionsRoute: typeof ApiPasskeyOptionsRoute
 }
 
 declare module '@tanstack/solid-router' {
@@ -385,11 +411,11 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof SettingsJobsRouteImport
       parentRoute: typeof SettingsRoute
     }
-    '/settings/password': {
-      id: '/settings/password'
-      path: '/password'
-      fullPath: '/settings/password'
-      preLoaderRoute: typeof SettingsPasswordRouteImport
+    '/settings/login': {
+      id: '/settings/login'
+      path: '/login'
+      fullPath: '/settings/login'
+      preLoaderRoute: typeof SettingsLoginRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/sources/': {
@@ -406,20 +432,34 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof SourcesAccountIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/passkey/login': {
+      id: '/api/passkey/login'
+      path: '/api/passkey/login'
+      fullPath: '/api/passkey/login'
+      preLoaderRoute: typeof ApiPasskeyLoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/passkey/options': {
+      id: '/api/passkey/options'
+      path: '/api/passkey/options'
+      fullPath: '/api/passkey/options'
+      preLoaderRoute: typeof ApiPasskeyOptionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 interface SettingsRouteChildren {
   SettingsAgentsRoute: typeof SettingsAgentsRoute
   SettingsJobsRoute: typeof SettingsJobsRoute
-  SettingsPasswordRoute: typeof SettingsPasswordRoute
+  SettingsLoginRoute: typeof SettingsLoginRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsAgentsRoute: SettingsAgentsRoute,
   SettingsJobsRoute: SettingsJobsRoute,
-  SettingsPasswordRoute: SettingsPasswordRoute,
+  SettingsLoginRoute: SettingsLoginRoute,
   SettingsIndexRoute: SettingsIndexRoute,
 }
 
@@ -443,6 +483,8 @@ const rootRouteChildren: RootRouteChildren = {
   SourcesAccountIdRoute: SourcesAccountIdRoute,
   HoldingsIndexRoute: HoldingsIndexRoute,
   SourcesIndexRoute: SourcesIndexRoute,
+  ApiPasskeyLoginRoute: ApiPasskeyLoginRoute,
+  ApiPasskeyOptionsRoute: ApiPasskeyOptionsRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

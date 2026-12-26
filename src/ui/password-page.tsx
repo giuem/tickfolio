@@ -8,6 +8,8 @@ export function PasswordPage(props: {
   error?: string;
   submit: string;
   children: JSX.Element;
+  /** 放在表单下面，例如其他登录方式。 */
+  footer?: JSX.Element;
 }) {
   return (
     <section class="mx-auto mt-12 max-w-[360px]">
@@ -29,6 +31,7 @@ export function PasswordPage(props: {
           {props.submit}
         </button>
       </form>
+      {props.footer}
     </section>
   );
 }

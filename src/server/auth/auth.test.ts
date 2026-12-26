@@ -195,7 +195,7 @@ test("等待时间逐次翻倍，最长 15 分钟，登录成功后清零", () =
   expect(limiter.begin(now)).toBe(0);
 });
 
-test("未登录时只开放一个页面，其余都拒绝", () => {
+test("未登录时只开放一个页面和 passkey 登录，其余都拒绝", () => {
   const location = (response: Response | undefined) => response?.headers.get("location");
   const page = (pathname: string) => ({ pathname, isPage: true });
   expect(checkAccess(page("/setup"), "setup_required")).toBeUndefined();
@@ -204,6 +204,9 @@ test("未登录时只开放一个页面，其余都拒绝", () => {
   for (const pathname of ["/", "/setup", "/holdings", "/login/", "/以后新增的页面"]) {
     expect(location(checkAccess(page(pathname), "signed_out"))).toBe("/login");
   }
+  const passkey = { pathname: "/api/passkey/login", isPage: false };
+  expect(checkAccess(passkey, "setup_required")?.status).toBe(401);
+  expect(checkAccess(passkey, "signed_out")).toBeUndefined();
   const call = { pathname: "/_serverFn/abc", isPage: false };
   expect(checkAccess(call, "signed_out")?.status).toBe(401);
   expect(checkAccess(call, "signed_in")).toBeUndefined();
