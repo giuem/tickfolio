@@ -1,14 +1,14 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, min, sql } from "drizzle-orm";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
-import { accounts } from "../db/schema";
+import { accounts, snapshots } from "../db/schema";
 import { lockAccount, markStale } from "../portfolio/stale";
 import { CredentialsError, type ProviderError, toProviderError } from "../providers/errors";
 import type { PositionProvider } from "../providers/types";
 import { itemOf, itemsIn } from "./account-item";
 import { decryptCredentials, encryptCredentials } from "./credentials";
 import { planNextSync } from "./schedule";
-import { type Transaction, writePlatformCashFlows, writeSnapshot } from "./snapshots";
+import { type Transaction, writeIncomes, writePlatformCashFlows, writeSnapshot } from "./snapshots";
 
 export interface SyncDeps {
   db: Database;
@@ -62,7 +62,8 @@ async function collectNew(
 ) {
   const item = itemOf(provider);
   if (item) await assertNotAdded(deps.db, provider, itemsIn(credentials, item), existing?.id);
-  const result = await collect(deps, provider, credentials, existing && flowsSince(existing));
+  const since = existing && (await readSince(deps.db, existing));
+  const result = await collect(deps, provider, credentials, since);
   await assertNotAdded(deps.db, provider, result.accountIds, existing?.id);
   return result;
 }
@@ -72,7 +73,8 @@ async function collect<C>(
   deps: SyncDeps,
   provider: PositionProvider<C>,
   credentials: C,
-  flowsSince?: Date,
+  /** 第一次更新时为空。 */
+  since?: Since,
 ) {
   const now = new Date();
   const signal = deps.signal ?? new AbortController().signal;
@@ -85,10 +87,19 @@ async function collect<C>(
     reportedTotal,
   } = await provider.fetchPositions(ctx);
   // 第一次快照整体算入金，之前的出入金不再重复计算。
-  const flows = flowsSince
-    ? await provider.fetchCashFlows?.(ctx, { from: flowsSince, to: now })
-    : undefined;
-  return { now, takenAt, positions, warnings, accountIds, reportedTotal, flows: flows ?? [] };
+  const flows = since && (await provider.fetchCashFlows?.(ctx, { from: since.flows, to: now }));
+  const items = since && (await provider.fetchIncomes?.(ctx, { from: since.incomes, to: now }));
+  const incomes = items && { since: since.incomes, items };
+  return {
+    now,
+    takenAt,
+    positions,
+    warnings,
+    accountIds,
+    reportedTotal,
+    flows: flows ?? [],
+    incomes,
+  };
 }
 
 async function save(
@@ -97,11 +108,12 @@ async function save(
   result: Awaited<ReturnType<typeof collect>>,
   provider: PositionProvider,
 ) {
-  const { now, takenAt, positions, warnings, accountIds, reportedTotal, flows } = result;
+  const { now, takenAt, positions, warnings, accountIds, reportedTotal, flows, incomes } = result;
   // 正在进行的重算没有读到这次的数据，等它结束再写，否则它会把这些日子标为已经算完。
   await lockAccount(tx, accountId);
   await writeSnapshot(tx, { accountId, takenAt, source: "sync", positions });
   const flowDays = await writePlatformCashFlows(tx, accountId, flows);
+  if (incomes) await writeIncomes(tx, accountId, incomes.items);
   // 日终报表可能是上周五的，昨晚提交的提现可能今天才出现在记录里，都要从那天开始重算。
   const changedFrom = [toDay(takenAt), ...flowDays].toSorted()[0]!;
   // 用户可能在更新期间改了频率，所以以现在的设置为准。
@@ -118,6 +130,7 @@ async function save(
       warnings,
       // 这次没有取到时保留原来的。
       ...(accountIds.length > 0 && { platformIds: accountIds }),
+      incomesSince: incomes ? earlier(account!.incomesSince, incomes.since) : null,
       reportedTotal: reportedTotal?.amount.toString() ?? null,
       reportedCurrency: reportedTotal?.currency ?? null,
     })
@@ -125,9 +138,25 @@ async function save(
   await markStale(tx, changedFrom, eq(accounts.id, accountId));
 }
 
-function flowsSince(account: typeof accounts.$inferSelect) {
+const earlier = (a: Date | null, b: Date) => (a && a < b ? a : b);
+
+/** 各种记录分别从什么时候取起。 */
+interface Since {
+  flows: Date;
+  incomes: Date;
+}
+
+async function readSince(db: Database, account: typeof accounts.$inferSelect): Promise<Since> {
   const last = account.lastSuccessAt?.getTime() ?? 0;
-  return new Date(Math.max(account.createdAt.getTime(), last - CASH_FLOW_OVERLAP));
+  const recent = (start: Date) => new Date(Math.max(start.getTime(), last - CASH_FLOW_OVERLAP));
+  const [earliest] = await db
+    .select({ takenAt: min(snapshots.takenAt) })
+    .from(snapshots)
+    .where(eq(snapshots.accountId, account.id));
+  const first = earliest?.takenAt ?? account.createdAt;
+  const { incomesSince } = account;
+  const isCovered = incomesSince !== null && incomesSince <= first;
+  return { flows: recent(account.createdAt), incomes: isCovered ? recent(first) : first };
 }
 
 /** 先用新凭证取一次持仓，成功后才保存账户和第一份快照。 */
@@ -249,7 +278,8 @@ export async function syncAccount(
   const provider = deps.findProvider(account.providerId);
   try {
     const credentials = await loadCredentials(deps, accountId, provider);
-    const result = await collect(deps, provider, credentials, flowsSince(account));
+    const since = await readSince(deps.db, account);
+    const result = await collect(deps, provider, credentials, since);
     await deps.db.transaction((tx) => save(tx, accountId, result, provider));
     return undefined;
   } catch (cause) {

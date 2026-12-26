@@ -3,7 +3,7 @@ import { addDays, toDay } from "../../calendar";
 import { TemporaryError } from "../errors";
 import type { PositionProvider } from "../types";
 import { downloadReport, type FlexContext } from "./flex";
-import { findEarliest, readHistory } from "./history";
+import { findEarliest, readHistory, readIncomes } from "./history";
 import { readReport, type Report } from "./report";
 
 const credentials = z.object({
@@ -38,7 +38,7 @@ const help = `在 IBKR 网页版打开 Performance & Reports > Flex Queries。
 1. 在 Activity Flex Query 右侧点 +，在 Sections 里勾选以下 6 节。除第一节外，字段都点 Select All：
    - Account Information：字段只需要 Currency
    - Cash Report：选项勾选 Currency Breakout
-   - Cash Transactions：选项勾选 Deposits & Withdrawals 和 Detail
+   - Cash Transactions：选项勾选 Dividends、Payment in Lieu of Dividends、Withholding Tax、Broker Interest Paid、Broker Interest Received、Other Fees、Deposits & Withdrawals 和 Detail
    - Net Asset Value (NAV) in Base
    - Open Positions：选项勾选 Summary
    - Transfers
@@ -76,6 +76,7 @@ export const ibkr: PositionProvider<Credentials> = {
     }
     return cashFlows.filter(({ occurredAt }) => occurredAt > from && occurredAt <= to);
   },
+  fetchIncomes: async (ctx, range) => readIncomes(ctx, await loadReport(ctx), range),
   history: {
     note: "IBKR 要逐日取报表，补一年大约需要一小时，期间照常更新。",
     market: "US",

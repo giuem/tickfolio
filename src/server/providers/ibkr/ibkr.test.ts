@@ -227,6 +227,74 @@ describe("出入金", () => {
   });
 });
 
+describe("分红和利息", () => {
+  const all = { from: new Date("2026-01-01T00:00:00Z"), to: START };
+
+  test("分红关联到股票，出入金不算", async () => {
+    const dividend = cashTransaction("Payment In Lieu Of Dividends", {
+      amount: "8",
+      transactionID: "9007",
+      assetCategory: "STK",
+      symbol: "BRK B",
+      description: "伯克希尔",
+      listingExchange: "NYSE",
+      multiplier: "1",
+    });
+    const sections = { ...margin, CashTransactions: margin.CashTransactions + dividend };
+    const { ctx } = setup(report(statement("U1", sections)));
+    const items = (await ibkr.fetchIncomes!(ctx, all))!;
+    expect(items.map((item) => [item.kind, item.amount.toString()])).toEqual([
+      ["dividend", "12.5"],
+      ["tax", "-3.75"],
+      ["interest", "-21.4"],
+      ["fee", "-4.5"],
+      ["dividend", "8"],
+    ]);
+    expect(items.at(-1)!.instrument).toEqual({ kind: "stock", market: "US", symbol: "BRK.B" });
+  });
+
+  test("两条明细共用一个流水号时都保留", async () => {
+    const shared = [
+      cashTransaction("Broker Interest Paid", { amount: "-0.14", transactionID: "9008" }),
+      cashTransaction("Broker Interest Received", { amount: "0.02", transactionID: "9008" }),
+    ].join("");
+    const sections = { ...margin, CashTransactions: margin.CashTransactions + shared };
+    const { ctx } = setup(report(statement("U1", sections)));
+    const items = (await ibkr.fetchIncomes!(ctx, all))!;
+    expect(items.slice(-2).map((item) => [item.externalId, item.amount.toString()])).toEqual([
+      ["U1:9008/1", "-0.14"],
+      ["U1:9008", "0.02"],
+    ]);
+  });
+
+  test("Query 没有勾选明细时提醒，不当作没有分红", async () => {
+    const sections = {
+      ...margin,
+      CashReport:
+        cashRow("BASE_SUMMARY", "-2300.25") + cashRow("USD", "-2300.25", { dividends: "12.5" }),
+      CashTransactions: "",
+    };
+    const { ctx } = setup(report(statement("U1", sections)));
+    const { warnings } = await ibkr.fetchPositions(ctx);
+    expect(warnings).toContainEqual(expect.stringContaining("勾选 Dividends"));
+    expect(await ibkr.fetchIncomes!(ctx, all)).toBeUndefined();
+  });
+
+  test("有普通分红的明细，但没有勾选代替分红的付款时，也要提醒", async () => {
+    const totals = { dividends: "12.5", paymentInLieu: "0.96" };
+    const sections = {
+      ...margin,
+      CashReport: cashRow("BASE_SUMMARY", "-2300.25") + cashRow("USD", "-2300.25", totals),
+    };
+    const { ctx } = setup(report(statement("U1", sections)));
+    const { warnings } = await ibkr.fetchPositions(ctx);
+    expect(warnings).toContainEqual(
+      expect.stringContaining("勾选 Payment in Lieu of Dividends，下次"),
+    );
+    expect(await ibkr.fetchIncomes!(ctx, all)).toBeUndefined();
+  });
+});
+
 describe("Query 设置", () => {
   const broken = (sections: Sections, header = {}) =>
     report(statement("U1", { ...margin, ...sections }, header));

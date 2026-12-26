@@ -1,8 +1,8 @@
 import { addDays, startOfDay, toDay } from "../../calendar";
 import { sessionDate } from "../../prices/sessions";
-import type { HistoryDay } from "../types";
+import type { DateRange, HistoryDay, ProviderIncome } from "../types";
 import { downloadReport, NoReportError, type FlexContext, type ReportRange } from "./flex";
-import { readReport, settledAt } from "./report";
+import { readReport, type Report, settledAt } from "./report";
 
 /** 一份报表最长 365 天，包含两端。 */
 const MAX_SPAN = 365;
@@ -26,6 +26,27 @@ export async function findEarliest(ctx: FlexContext, before: Date) {
     earliest = first;
   }
   return earliest && toDay(settledAt(earliest));
+}
+
+/** 日常更新的报表只有最近 365 天，更早的分红和利息一段一段往前取。每段大约要 15 秒。 */
+export async function readIncomes(ctx: FlexContext, latest: Report, { from, to }: DateRange) {
+  const found: ProviderIncome[] = [];
+  let newer: string | undefined;
+  for (let report = latest; ;) {
+    if (!report.incomes) return undefined;
+    found.push(...report.incomes);
+    // 报表要以有净值的日子结尾，所以和前一段重叠一天，重复的由流水号去掉。
+    const [first] = report.days;
+    if (report.coveredSince <= from || !first || first === newer) break;
+    newer = first;
+    try {
+      report = await load(ctx, { from: addDays(first, 1 - MAX_SPAN), to: first });
+    } catch (error) {
+      if (error instanceof NoReportError) break;
+      throw error;
+    }
+  }
+  return found.filter(({ occurredAt }) => occurredAt > from && occurredAt <= to);
 }
 
 /**

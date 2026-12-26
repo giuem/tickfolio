@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
 import type { Database } from "../db/client";
-import { accounts, cashFlows, instruments, positions, snapshots } from "../db/schema";
+import { accounts, cashFlows, incomes, instruments, positions, snapshots } from "../db/schema";
 import { createTestDb } from "../db/testing";
 import { Decimal } from "../decimal";
 import { CredentialsError, RateLimitedError } from "../providers/errors";
@@ -140,6 +140,40 @@ test("重复同步不产生重复的出入金，连接之前的不记录", async
   expect(await deps.db.select().from(cashFlows)).toMatchObject([
     { externalId: "new", amount: "0.5", source: "platform" },
   ]);
+});
+
+test("分红和利息从第一份快照取起，之后只取最近的，补了更早的历史就重新取全部", async () => {
+  const { provider, state } = createMemoryProvider();
+  const deps = await createDeps(provider);
+  const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 3_600_000);
+  const saved = async () =>
+    (await deps.db.select().from(incomes)).map(({ externalId }) => externalId).toSorted();
+  const id = await connectAccount(deps, provider, { name: "主账户" }, { apiKey: "good-key" });
+  const connected = (await readAccount(deps.db, id)).createdAt;
+  state.incomes = [{ id: "old", at: daysAgo(100), amount: "1" }];
+  await syncAccount(deps, id);
+  expect(state.incomesAsked).toEqual([connected]);
+  expect(await saved()).toEqual([]);
+
+  const history = daysAgo(200);
+  await deps.db.insert(snapshots).values({ accountId: id, takenAt: history, source: "backfill" });
+  await syncAccount(deps, id);
+  expect(state.incomesAsked.at(-1)).toEqual(history);
+  expect(await saved()).toEqual(["old"]);
+
+  state.incomes.push({ id: "new", at: new Date(), amount: "2" });
+  await syncAccount(deps, id);
+  await syncAccount(deps, id);
+  expect(state.incomesAsked.at(-1)!.getTime()).toBeGreaterThan(daysAgo(8).getTime());
+  expect(await saved()).toEqual(["new", "old"]);
+
+  // 平台给不全的那段时间过后，要从头再取，否则中间会缺。
+  state.incomes = undefined;
+  await syncAccount(deps, id);
+  state.incomes = [{ id: "between", at: daysAgo(50), amount: "3" }];
+  await syncAccount(deps, id);
+  expect(state.incomesAsked.at(-1)).toEqual(history);
+  expect(await saved()).toEqual(["between", "new", "old"]);
 });
 
 test("同一资产在多个子账户时合并，数量为零的不保存", async () => {

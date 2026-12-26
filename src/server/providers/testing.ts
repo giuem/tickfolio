@@ -143,6 +143,10 @@ export function createMemoryProvider() {
     balances: { BTC: "1.5" } as Record<string, string>,
     failWith: undefined as Error | undefined,
     flows: [] as { id: string; at: Date; amount: string }[],
+    /** 为空表示平台现在给不全。 */
+    incomes: [] as { id: string; at: Date; amount: string }[] | undefined,
+    /** 每次从什么时候取起。 */
+    incomesAsked: [] as Date[],
     calls: 0,
     beforeReply: async () => {},
   };
@@ -182,6 +186,18 @@ export function createMemoryProvider() {
           occurredAt: flow.at,
           instrument: crypto("BTC"),
           amount: new Decimal(flow.amount),
+        }));
+    },
+    async fetchIncomes(_ctx, { from, to }) {
+      state.incomesAsked.push(from);
+      return state.incomes
+        ?.filter(({ at }) => at > from && at <= to)
+        .map(({ id, at, amount }) => ({
+          externalId: id,
+          occurredAt: at,
+          kind: "interest" as const,
+          amount: new Decimal(amount),
+          currency: "USD",
         }));
     },
   };

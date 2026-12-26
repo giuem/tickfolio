@@ -43,6 +43,8 @@ export const snapshotSource = pgEnum("snapshot_source", ["sync", "manual", "back
 export const cashFlowSource = pgEnum("cash_flow_source", ["platform", "inferred", "initial"]);
 /** transfer 是投入或取出的钱，income 是收益，existing 是本来就有的资产，不算投入也不算收益。 */
 export const cashFlowCategory = pgEnum("cash_flow_category", ["transfer", "income", "existing"]);
+/** 平台记录的收支。tax 是分红和利息的预扣税。 */
+export const incomeKind = pgEnum("income_kind", ["dividend", "tax", "interest", "fee"]);
 /** 后台任务的种类：账户同步、补历史、更新价格、更新汇率、重算每日数据。 */
 export const jobKind = pgEnum("job_kind", ["sync", "backfill", "prices", "rates", "recompute"]);
 /** partial 是一部分成功。interrupted 是应用停止时还没有做完。 */
@@ -73,6 +75,8 @@ export const accounts = pgTable("accounts", {
   lastErrorAt: moment(),
   /** 到这天为止的每日数据已经算好。有新数据时往前移，后台会接着往后算。 */
   computedThrough: day(),
+  /** 从这一刻起的分红、利息和费用都已经取回。补了更早的历史、或者平台给不全时，下次更新重新取。 */
+  incomesSince: moment(),
   /** 平台自己给出的总资产，用来核对有没有漏掉子账户。 */
   reportedTotal: numeric(),
   reportedCurrency: text(),
@@ -317,6 +321,29 @@ export const cashFlows = pgTable(
       "cash_flows_platform_has_external_id",
       sql`(${t.source} = 'platform') = (${t.externalId} is not null and ${t.occurredAt} is not null)`,
     ),
+  ],
+);
+
+/** 平台记录的分红、利息、税和手续费。只用来说明收益的来源，不影响每日数据。 */
+export const incomes = pgTable(
+  "incomes",
+  {
+    id: id(),
+    accountId: ref()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    date: day().notNull(),
+    kind: incomeKind().notNull(),
+    /** 收入为正，支出为负。 */
+    amount: numeric().notNull(),
+    currency: text().notNull(),
+    /** 分红来自哪个资产。平台没有说明，或者从来没有持有过时为空。 */
+    instrumentId: ref().references(() => instruments.id, { onDelete: "set null" }),
+    externalId: text().notNull(),
+  },
+  (t) => [
+    unique("incomes_external_id").on(t.accountId, t.externalId),
+    index("incomes_date").on(t.date),
   ],
 );
 

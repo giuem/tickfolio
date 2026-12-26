@@ -541,7 +541,7 @@ function Movers(props: { movers: Overview["movers"] }) {
   );
 }
 
-/** 赚得最多和亏得最多的资产。加上最后两行，合计就是卡片里的收益。 */
+/** 赚得最多和亏得最多的资产。加上最后几行，合计就是卡片里的收益。 */
 function Attribution(props: { attribution: Overview["attribution"] }) {
   const items = () => [...props.attribution.gainers, ...props.attribution.losers.toReversed()];
   const largest = () => Math.max(...items().map(({ gain }) => Math.abs(Number(gain))));
@@ -571,9 +571,13 @@ function Attribution(props: { attribution: Overview["attribution"] }) {
             gain={props.attribution.others.gain}
           />
         </Show>
-        <Show when={directionOf(props.attribution.unassigned, 0) !== "flat"}>
-          <Remainder label="分红、利息和手续费" gain={props.attribution.unassigned} />
-        </Show>
+        <For each={props.attribution.unassigned} keyed={(part) => part.label}>
+          {(part) => (
+            <Show when={directionOf(part().gain, 0) !== "flat"}>
+              <Remainder label={part().label} gain={part().gain} />
+            </Show>
+          )}
+        </For>
       </ul>
     </Show>
   );

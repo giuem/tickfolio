@@ -6,6 +6,7 @@ import { z } from "zod";
 import { getDb } from "~/server/db/client";
 import { currentDisplay, currentHideDust } from "~/server/display";
 import { getHoldings, withoutQuantities } from "~/server/portfolio/holdings";
+import type { UnassignedPart } from "~/server/portfolio/incomes";
 import { present } from "~/server/portfolio/present";
 import { readConsistently } from "~/server/portfolio/read";
 import { resolveTag } from "~/server/portfolio/scope";
@@ -183,6 +184,13 @@ function Content(props: { holdings: Holdings; hideDust: boolean }) {
   );
 }
 
+const partDetails: Record<UnassignedPart, string> = {
+  "分红（税后）": "扣掉预扣税以后",
+  利息: "收到的减去付出的",
+  手续费: "平台单独列出的费用",
+  买卖价差和其他: "成交价和收盘价的差、换汇，以及平台没有列出的利息和费用",
+};
+
 function leftoverGroup({ total, cleared, unassigned }: Holdings["leftover"]): Group[] {
   const { names } = cleared;
   const rows: Leftover[] = [
@@ -195,12 +203,12 @@ function leftoverGroup({ total, cleared, unassigned }: Holdings["leftover"]): Gr
           : names.join("、"),
       ...cleared,
     },
-    {
-      key: "unassigned",
-      name: "分红、利息和手续费",
-      detail: "还有改记为收益的入金",
-      ...unassigned,
-    },
+    ...unassigned.map(({ label, ...gains }) => ({
+      key: label,
+      name: label,
+      detail: partDetails[label],
+      ...gains,
+    })),
   ].filter((row) => row.gain !== "0" || row.dayGain !== "0");
   return rows.length > 0 ? [{ key: "leftover", label: "其他收益", ...total, rows }] : [];
 }

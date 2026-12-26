@@ -75,3 +75,12 @@ export function toInstrument(
       );
   }
 }
+
+/** 分红和预扣税来自哪只股票或基金。不是这两类，或者缺少字段时不关联。 */
+export function dividendPayer(row: Partial<Record<keyof Contract, unknown>>) {
+  if (row.assetCategory !== "STK" && row.assetCategory !== "FUND") return undefined;
+  const contract = z.object(contractFields).safeParse(row);
+  if (!contract.success) return undefined;
+  const { kind, market, symbol } = toInstrument(contract.data)!.instrument;
+  return { kind, market, symbol };
+}

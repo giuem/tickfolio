@@ -63,6 +63,7 @@ interface Day {
   shares: Decimal;
   price: Decimal;
   deposit: Decimal;
+  dividend: Decimal;
 }
 
 const isWeekday = (date: string) => ![0, 6].includes(new Date(date).getUTCDay());
@@ -77,10 +78,10 @@ function simulate(from: string, to: string, seed = 20261224) {
     price = price.times(0.97 + random() * 0.06).toDecimalPlaces(2);
     const traded = random() < 0.4 ? Math.round(random() * 8 - 4) : 0;
     const deposit = new Decimal(random() < 0.2 ? Math.round(random() * 3000 - 1000) : 0);
-    const dividend = random() < 0.1 ? 12.5 : 0;
+    const dividend = new Decimal(random() < 0.1 ? 12.5 : 0);
     shares = shares.plus(traded);
     cash = cash.minus(price.times(traded)).plus(deposit).plus(dividend);
-    days.push({ date, cash, shares, price, deposit });
+    days.push({ date, cash, shares, price, deposit, dividend });
   }
   return days;
 }
@@ -136,6 +137,17 @@ function createIbkr(days: Day[]) {
             reportDate: compact(date),
             transactionID: date,
           }),
+        )
+        .concat(
+          covered
+            .filter(({ dividend }) => !dividend.isZero())
+            .map(({ date, dividend }) =>
+              cashTransaction("Dividends", {
+                amount: dividend.toString(),
+                reportDate: compact(date),
+                transactionID: `D${date}`,
+              }),
+            ),
         )
         .join(""),
       Transfers: "",
@@ -224,6 +236,21 @@ describe("逐日取回", () => {
     }
   });
 
+  test("更早的分红分段取回，不重复也不遗漏", async () => {
+    start();
+    const days = simulate("2025-01-06", "2026-12-23");
+    const { fetch, ranges } = createIbkr(days);
+    const ctx = createContext(newCredentials(), fetch);
+    const from = settledAt("2025-02-03");
+    const items = (await ibkr.fetchIncomes!(ctx, { from, to: new Date() }))!;
+    const expected = days
+      .filter(({ date, dividend }) => date > "2025-02-03" && !dividend.isZero())
+      .map(({ date }) => `U1:D${date}`);
+    expect(expected.length).toBeGreaterThan(20);
+    expect([...new Set(items.map(({ externalId }) => externalId))].toSorted()).toEqual(expected);
+    expect(ranges).toHaveLength(1);
+  });
+
   test("补到开户为止，还没有入金的日子不算", async () => {
     start();
     const zero = new Decimal(0);
@@ -233,6 +260,7 @@ describe("逐日取回", () => {
       shares: zero,
       price: new Decimal(1),
       deposit: zero,
+      dividend: zero,
     }));
     const days = [...empty, ...simulate("2026-12-16", "2026-12-23")];
     const { read } = await collect(days, "2026-01-01", "2026-12-23");

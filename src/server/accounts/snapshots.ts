@@ -1,14 +1,20 @@
-import { sql } from "drizzle-orm";
+import { inArray, isNull, sql } from "drizzle-orm";
 import type { Database } from "../db/client";
-import { cashFlows, instruments, positions, snapshots } from "../db/schema";
+import { cashFlows, incomes, instruments, positions, snapshots } from "../db/schema";
 import { toDay } from "../calendar";
 import { savePlatformPrices } from "../prices/platform";
-import type { InstrumentRef, ProviderCashFlow, ProviderPosition } from "../providers/types";
+import type {
+  InstrumentRef,
+  ProviderCashFlow,
+  ProviderIncome,
+  ProviderPosition,
+} from "../providers/types";
 
 export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
-const refKey = (ref: InstrumentRef) =>
-  JSON.stringify([ref.kind, ref.market ?? "", ref.symbol, ref.contractAddress ?? null]);
+const refKey = (
+  ref: Pick<InstrumentRef, "kind" | "market" | "symbol"> & { contractAddress?: string | null },
+) => JSON.stringify([ref.kind, ref.market ?? "", ref.symbol, ref.contractAddress ?? null]);
 
 /** 找到或新建资产，返回按引用查 id 的函数。 */
 export async function ensureInstruments(tx: Transaction, refs: InstrumentRef[]) {
@@ -137,4 +143,38 @@ export async function writePlatformCashFlows(
     .onConflictDoNothing({ target: [cashFlows.accountId, cashFlows.externalId] })
     .returning({ day: cashFlows.date });
   return rows.map((row) => row.day);
+}
+
+/** 每条有 7 个参数，Postgres 一条语句最多 65535 个。 */
+const INCOME_BATCH = 5_000;
+
+/** 重复同步时，平台流水号相同的记录保持不变，只补上原来没有认出来的资产。 */
+export async function writeIncomes(tx: Transaction, accountId: number, items: ProviderIncome[]) {
+  // 只关联已经有的资产。分红来自持有过的资产，找不到时说明写法对不上，不能新建一个没有行情的。
+  const symbols = [...new Set(items.flatMap(({ instrument }) => instrument?.symbol ?? []))];
+  const known = symbols.length
+    ? await tx.select().from(instruments).where(inArray(instruments.symbol, symbols))
+    : [];
+  const idOf = new Map(known.map((row) => [refKey(row), row.id]));
+  // 分段取的历史会重叠，一条语句里不能两次更新同一行。
+  const unique = [...new Map(items.map((item) => [item.externalId, item])).values()];
+  const rows = unique.map(({ externalId, occurredAt, kind, amount, currency, instrument }) => ({
+    accountId,
+    date: toDay(occurredAt),
+    kind,
+    amount: amount.toString(),
+    currency,
+    instrumentId: instrument && idOf.get(refKey(instrument)),
+    externalId,
+  }));
+  for (let start = 0; start < rows.length; start += INCOME_BATCH) {
+    await tx
+      .insert(incomes)
+      .values(rows.slice(start, start + INCOME_BATCH))
+      .onConflictDoUpdate({
+        target: [incomes.accountId, incomes.externalId],
+        set: { instrumentId: sql`coalesce(${incomes.instrumentId}, excluded.instrument_id)` },
+        setWhere: isNull(incomes.instrumentId),
+      });
+  }
 }

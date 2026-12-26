@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { Decimal } from "../decimal";
-import type { instruments } from "../db/schema";
+import type { incomeKind, instruments } from "../db/schema";
 
 type InstrumentRow = typeof instruments.$inferInsert;
 
@@ -40,6 +40,19 @@ export interface ProviderCashFlow {
   instrument: InstrumentRef;
   /** 流入为正，单位是资产数量。 */
   amount: Decimal;
+}
+
+/** 分红、利息、税或手续费。 */
+export interface ProviderIncome {
+  /** 平台流水号，同一账户内唯一。 */
+  externalId: string;
+  occurredAt: Date;
+  kind: (typeof incomeKind.enumValues)[number];
+  /** 收入为正，支出为负。 */
+  amount: Decimal;
+  currency: string;
+  /** 分红来自哪个资产。 */
+  instrument?: Pick<InstrumentRef, "kind" | "market" | "symbol">;
 }
 
 export interface DateRange {
@@ -108,6 +121,11 @@ export interface PositionProvider<C = unknown> {
   /** 要么返回完整持仓，要么抛错。任何一个子账户失败都要抛错，否则资产会凭空减少。 */
   fetchPositions(ctx: Context<C>): Promise<PositionSnapshot>;
   fetchCashFlows?(ctx: Context<C>, range: DateRange): Promise<ProviderCashFlow[]>;
+  /**
+   * 分红、利息、税和手续费。from 可以早到第一份快照，所以时间可能很长。
+   * 平台现在给不全时返回 undefined，例如没有勾选需要的内容，以后会重新取全部。
+   */
+  fetchIncomes?(ctx: Context<C>, range: DateRange): Promise<ProviderIncome[] | undefined>;
   /** 平台能给出过去每天的完整持仓时才实现。 */
   history?: {
     /** 显示在设置里，例如大约要多久。 */

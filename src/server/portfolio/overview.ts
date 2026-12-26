@@ -11,6 +11,7 @@ import { getBenchmarks } from "./benchmarks";
 import type { DisplayCurrency } from "./calculate";
 import { getFreshness } from "./freshness";
 import { getHoldings, loadFigures } from "./holdings";
+import { loadIncomes } from "./incomes";
 import { getInvested } from "./invested";
 import { moneyWeighted } from "./money-weighted";
 import { baselineOfMonths, getMonthly } from "./monthly";
@@ -133,6 +134,7 @@ export function getOverview(
       attribution: await getAttribution(
         tx,
         figures.map(({ rangeGain, ...row }) => ({ ...row, gain: rangeGain })),
+        await loadIncomes(tx, currency, { after: from, through }, scope),
       ),
       freshness,
     };

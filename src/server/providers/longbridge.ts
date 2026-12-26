@@ -9,10 +9,12 @@ import { CredentialsError, RateLimitedError, TemporaryError } from "./errors";
 import { parseJson, parseResponse, requestJson } from "./http";
 import type {
   Context,
+  DateRange,
   HistoryDay,
   InstrumentRef,
   PositionProvider,
   ProviderCashFlow,
+  ProviderIncome,
   ProviderPosition,
 } from "./types";
 
@@ -284,7 +286,10 @@ const cashFlow = z.object({
   balance: decimalString,
   currency: z.string(),
   business_time: z.string().regex(/^\d+$/),
+  symbol: z.string().nullish(),
+  description: z.string().nullish(),
 });
+type CashFlowRow = z.infer<typeof cashFlow>;
 
 /**
  * 从新到旧的全部流水，时间单位是秒，包含两端。
@@ -294,7 +299,7 @@ async function loadCashFlows(
   ctx: Context<Credentials>,
   from: number,
   to: number,
-): Promise<z.infer<typeof cashFlow>[]> {
+): Promise<CashFlowRow[]> {
   const params = new URLSearchParams({
     start_time: String(from),
     end_time: String(to),
@@ -312,28 +317,76 @@ async function loadCashFlows(
   ];
 }
 
+const loadRange = (ctx: Context<Credentials>, { from, to }: DateRange) =>
+  loadCashFlows(ctx, Math.ceil(from.getTime() / 1000), Math.floor(to.getTime() / 1000));
+
 /**
  * 流水里的 direction 和 business_type 分不出入金和分红，只能看名称。
  * 长桥没有公布完整的名称列表，这里覆盖公开资料里见过的写法，例如 Cash Deposit 和 Cancel Withdrawal。
  */
-function isTransfer({ transaction_flow_name: name }: z.infer<typeof cashFlow>) {
+function isTransfer({ transaction_flow_name: name }: CashFlowRow) {
   return (
     /\bdeposit|\bwithdraw|存入资金|现金取款/i.test(name) && !/fee|charge|interest|tax/i.test(name)
   );
 }
 
 /** 长桥不提供流水号，用时间、币种和金额代替。完全相同的几条按顺序编号。 */
-function toCashFlows(rows: z.infer<typeof cashFlow>[]) {
+function numbered(rows: CashFlowRow[]) {
   const seen = new Map<string, number>();
-  return rows.filter(isTransfer).map((row): ProviderCashFlow => {
+  return rows.map((row) => {
     const key = [row.business_time, row.currency, row.balance].join("/");
     const index = seen.get(key) ?? 0;
     seen.set(key, index + 1);
+    const occurredAt = new Date(Number(row.business_time) * 1000);
+    return { row, externalId: `${key}/${index}`, occurredAt };
+  });
+}
+
+const toCashFlows = (rows: CashFlowRow[]) =>
+  numbered(rows.filter(isTransfer)).map(({ row, ...shared }): ProviderCashFlow => ({
+    ...shared,
+    instrument: cashInstrument(row.currency),
+    amount: row.balance,
+  }));
+
+/**
+ * 按顺序取第一个符合的。真实流水里股息的预扣税叫 CO Other FEE，只有说明里写着 Withholding Tax，
+ * 所以税要连说明一起看，而且排在手续费前面。
+ */
+const incomeRules: [ProviderIncome["kind"], (row: CashFlowRow) => boolean][] = [
+  ["tax", (row) => /\btax\b/i.test(`${row.transaction_flow_name} ${row.description ?? ""}`)],
+  ["fee", (row) => /\bfee\b|commission|\bcharge/i.test(row.transaction_flow_name)],
+  ["interest", (row) => /\binterest\b/i.test(row.transaction_flow_name)],
+  ["dividend", (row) => /\bdividend/i.test(row.transaction_flow_name)],
+];
+
+/**
+ * 分红的 symbol 是空的，代码写在说明的开头。真实流水里有两种写法：
+ * VOO(US9229083632) Cash Dividend USD 1.7835 per Share 和 NVDA.US Cash Dividend: 0.25 USD per Share。
+ */
+function dividendPayer({ currency, description }: CashFlowRow) {
+  const text = description ?? "";
+  const [, listed, region] = /^([A-Z0-9.]+)\.(US|HK)\s/.exec(text) ?? [];
+  const code = listed ?? /^([A-Z0-9.]+)\([A-Z]{2}[A-Z0-9]{10}\)/.exec(text)?.[1];
+  const market = region ?? { USD: "US", HKD: "HK" }[currency];
+  if (!code || !market) return undefined;
+  const symbol = market === "HK" ? code.padStart(5, "0") : code;
+  return { kind: "stock" as const, market, symbol };
+}
+
+function toIncomes(rows: CashFlowRow[]) {
+  const found = rows.flatMap((row) => {
+    const kind = incomeRules.find(([, matches]) => matches(row))?.[0];
+    return kind ? [{ ...row, kind }] : [];
+  });
+  return numbered(found).map(({ row, ...shared }, index): ProviderIncome => {
+    const { kind } = found[index]!;
     return {
-      externalId: `${key}/${index}`,
-      occurredAt: new Date(Number(row.business_time) * 1000),
-      instrument: cashInstrument(row.currency),
+      ...shared,
+      kind,
       amount: row.balance,
+      currency: toCurrency(row.currency),
+      ...(kind === "dividend" && { instrument: dividendPayer(row) }),
     };
   });
 }
@@ -483,7 +536,7 @@ function statementPositions({ balances, holdings }: Statement, isIssued: boolean
 }
 
 /** 申购新股时扣走的钱，扣除融资。结单不把它算进资产，中签或退款之前会显得少了一笔钱。 */
-function lockedByIpo(rows: z.infer<typeof cashFlow>[], at: Date) {
+function lockedByIpo(rows: CashFlowRow[], at: Date) {
   const locked = new Map<string, Decimal>();
   for (const { transaction_flow_name: name, balance, currency, business_time } of rows) {
     // 申购和退款、融资和还款各自相加为零，中签的金额是另外一条，不在这里。
@@ -631,14 +684,8 @@ export const longbridge: PositionProvider<Credentials> = {
     };
   },
 
-  async fetchCashFlows(ctx, { from, to }) {
-    const rows = await loadCashFlows(
-      ctx,
-      Math.ceil(from.getTime() / 1000),
-      Math.floor(to.getTime() / 1000),
-    );
-    return toCashFlows(rows);
-  },
+  fetchCashFlows: async (ctx, range) => toCashFlows(await loadRange(ctx, range)),
+  fetchIncomes: async (ctx, range) => toIncomes(await loadRange(ctx, range)),
   history: {
     note: "长桥从 2024 年 9 月左右开始提供可以读取的日结单，更早的补不了。补一年大约需要 6 分钟。",
     earliest: async (ctx, before) => (await listReadable(ctx, before))[0]?.day,

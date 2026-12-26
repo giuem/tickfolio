@@ -3,6 +3,7 @@ import type { Transaction } from "../accounts/snapshots";
 import { instruments } from "../db/schema";
 import { Decimal } from "../decimal";
 import { loadGroupNames } from "./holdings";
+import { type Income, splitUnassigned } from "./incomes";
 
 /** 赚得最多和亏得最多的各列几项。 */
 const TOP = 5;
@@ -10,7 +11,7 @@ const TOP = 5;
 const sumOf = (gains: readonly Decimal[]) => Decimal.sum(0, ...gains);
 
 /**
- * 一段时间里，每个资产赚了或亏了多少，包括已经清仓的。rows 是这段时间的合计，每处持仓一行。
+ * 一段时间里，每个资产赚了或亏了多少，包括已经清仓的。rows 是这段时间的合计，每处持仓一行。incomes 是同一段时间的分红、利息和手续费。
  * 所有部分相加等于 getPerformance 的收益。几个账户都有的同一资产合并成一项。
  */
 export async function getAttribution(
@@ -21,6 +22,7 @@ export async function getAttribution(
     groupKey: string | null;
     gain: Decimal;
   }[],
+  incomes: readonly Income[],
 ) {
   const ids = [...new Set(rows.flatMap((row) => row.instrumentId ?? []))];
   const keys = [...new Set(rows.flatMap((row) => row.groupKey ?? []))];
@@ -60,7 +62,10 @@ export async function getAttribution(
     /** 亏得最多的在前。 */
     losers,
     others: { count: others.length, gain: sumOf(others.map((item) => item.gain)) },
-    /** 分红、利息和手续费等，不属于某个资产。 */
-    unassigned: sumOf(rows.filter((row) => row.instrumentId === null).map((row) => row.gain)),
+    /** 分红、利息、手续费和买卖价差等，不属于某个资产。 */
+    unassigned: splitUnassigned(
+      sumOf(rows.filter((row) => row.instrumentId === null).map((row) => row.gain)),
+      incomes,
+    ),
   };
 }

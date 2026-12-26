@@ -4,9 +4,14 @@ import { Decimal, decimalString } from "../../decimal";
 import { sessionClose } from "../../prices/sessions";
 import { cashInstrument, toCurrency } from "../cash";
 import { TemporaryError } from "../errors";
-import type { PositionSnapshot, ProviderCashFlow, ProviderPosition } from "../types";
+import type {
+  PositionSnapshot,
+  ProviderCashFlow,
+  ProviderIncome,
+  ProviderPosition,
+} from "../types";
 import type { ReportRange } from "./flex";
-import { contractFields, toInstrument } from "./instruments";
+import { contractFields, dividendPayer, toInstrument } from "./instruments";
 import { findChild, type XmlElement } from "./xml";
 
 /** 日期格式可以在 Query 里选，这两种不会有歧义。 */
@@ -64,6 +69,12 @@ const cashReport = section({
     currency: z.string(),
     endingCash: decimalString,
     depositWithdrawals: decimalString,
+    // 只用来检查 Cash Transactions 有没有勾选对应的明细。
+    dividends: optionalAmount,
+    paymentInLieu: optionalAmount,
+    withholdingTax: optionalAmount,
+    brokerInterest: optionalAmount,
+    otherFees: optionalAmount,
   }),
   detail: { level: "Currency", option: "Currency Breakout" },
 });
@@ -87,6 +98,12 @@ const cashTransactions = section({
     amount: decimalString,
     reportDate: flexDate,
     transactionID: z.string().min(1),
+    // 和资产无关的记录没有这些内容，所以不在这里校验。
+    assetCategory: z.string().optional(),
+    symbol: z.string().optional(),
+    description: z.string().optional(),
+    listingExchange: z.string().optional(),
+    multiplier: z.string().optional(),
   }),
   detail: { level: "DETAIL", option: "Detail" },
 });
@@ -153,6 +170,46 @@ const sum = (values: Decimal[]) =>
 
 const isDeposit = (type: string) =>
   type === "Deposits/Withdrawals" || type === "Deposits & Withdrawals";
+
+/** Cash Transactions 里的 type 属于哪一类。出入金另外处理，没有列出的不算。 */
+const incomeKinds: Record<string, ProviderIncome["kind"]> = {
+  Dividends: "dividend",
+  "Payment In Lieu Of Dividends": "dividend",
+  "Withholding Tax": "tax",
+  "871(m) Withholding": "tax",
+  "Broker Interest Paid": "interest",
+  "Broker Interest Received": "interest",
+  "Bond Interest Paid": "interest",
+  "Bond Interest Received": "interest",
+  "Other Fees": "fee",
+  "Advisor Fees": "fee",
+  "Commission Adjustments": "fee",
+};
+
+/** Cash Report 的合计对应 Cash Transactions 里的哪个选项，有合计时应该至少有一条这些类型的明细。 */
+const incomeOptions = [
+  { total: "dividends", types: ["Dividends"], option: "Dividends" },
+  {
+    total: "paymentInLieu",
+    types: ["Payment In Lieu Of Dividends"],
+    option: "Payment in Lieu of Dividends",
+  },
+  {
+    total: "withholdingTax",
+    types: ["Withholding Tax", "871(m) Withholding"],
+    option: "Withholding Tax",
+  },
+  {
+    total: "brokerInterest",
+    types: ["Broker Interest Paid", "Broker Interest Received"],
+    option: "Broker Interest Paid 和 Received",
+  },
+  {
+    total: "otherFees",
+    types: ["Other Fees", "Advisor Fees", "Commission Adjustments"],
+    option: "Other Fees",
+  },
+] as const;
 
 const statementHeader = z.object({
   accountId: z.string().min(1),
@@ -261,10 +318,34 @@ function readCashFlows(
   ];
 }
 
+function readIncomes(statement: XmlElement, accountId: string): ProviderIncome[] {
+  const rows = readRows(statement, cashTransactions).filter(({ type }) => type in incomeKinds);
+  return rows.flatMap((row, index) => {
+    const kind = incomeKinds[row.type];
+    if (!kind) return [];
+    // 同一天的借券费和借出收入会共用一个流水号。最后一条用原来的，前面的加上序号。
+    const { transactionID } = row;
+    const later = rows.slice(index + 1).filter((other) => other.transactionID === transactionID);
+    const suffix = later.length > 0 ? `/${later.length}` : "";
+    return [
+      {
+        externalId: `${accountId}:${transactionID}${suffix}`,
+        occurredAt: settledAt(row.reportDate),
+        kind,
+        amount: row.amount,
+        currency: toCurrency(row.currency),
+        ...((kind === "dividend" || kind === "tax") && { instrument: dividendPayer(row) }),
+      },
+    ];
+  });
+}
+
 export interface Report {
   snapshot: PositionSnapshot;
   /** 报表覆盖的全部出入金。 */
   cashFlows: ProviderCashFlow[];
+  /** 报表覆盖的分红、利息和费用。Query 没有勾选这些明细时为空。 */
+  incomes: ProviderIncome[] | undefined;
   /** 这个时刻之后的出入金都在报表里。 */
   coveredSince: Date;
   /** 有净值的日期，从旧到新。不含开户后还没有入金的日子。 */
@@ -310,12 +391,20 @@ export function readReport(root: XmlElement, range?: ReportRange): Report {
     }
     const depositsExpected = balances.some((row) => !row.depositWithdrawals.isZero());
     const cashFlows = readCashFlows(statement, accountId, depositsExpected);
+    const incomes = readIncomes(statement, accountId);
+    const listed = new Set(readRows(statement, cashTransactions).map(({ type }) => type));
+    const unchecked = incomeOptions.filter(
+      ({ total, types }) =>
+        balances.some((row) => !row[total].isZero()) && !types.some((type) => listed.has(type)),
+    );
     return {
       base: toCurrency(base),
       total: nav?.total ?? new Decimal(0),
       positions,
       settled: holdings.settled,
       cashFlows,
+      incomes,
+      unchecked: unchecked.map(({ option }) => option),
     };
   });
 
@@ -323,6 +412,7 @@ export function readReport(root: XmlElement, range?: ReportRange): Report {
   const [currency, ...others] = new Set(accounts.map(({ base }) => base));
   const total = { amount: sum(accounts.map((account) => account.total)), currency: currency! };
   const settled = new Set(accounts.flatMap((account) => account.settled));
+  const unchecked = new Set(accounts.flatMap((account) => account.unchecked));
   const start = statements.map(({ fromDate }) => fromDate).toSorted()[0]!;
   return {
     snapshot: {
@@ -330,12 +420,19 @@ export function readReport(root: XmlElement, range?: ReportRange): Report {
       accountIds: statements.map(({ accountId }) => accountId),
       positions: accounts.flatMap((account) => account.positions),
       reportedTotal: others.length === 0 ? total : undefined,
-      warnings:
-        settled.size > 0
+      warnings: [
+        ...(settled.size > 0
           ? [`期货和差价合约只计盈亏，不单独列出：${[...settled].join("、")}。`]
-          : [],
+          : []),
+        ...(unchecked.size > 0
+          ? [
+              `分红和利息没有明细。请在 Flex Query 的 Cash Transactions 里勾选 ${[...unchecked].join("、")}，下次更新会补上。`,
+            ]
+          : []),
+      ],
     },
     cashFlows: accounts.flatMap((account) => account.cashFlows),
+    incomes: unchecked.size > 0 ? undefined : accounts.flatMap((account) => account.incomes),
     coveredSince: settledAt(addDays(start, -1)),
     days: funded
       ? [...new Set(navs.map((row) => row.reportDate).filter((day) => day >= funded))]

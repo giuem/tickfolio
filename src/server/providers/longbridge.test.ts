@@ -338,6 +338,68 @@ test("只有入金和出金算出入金，重复的记录能区分", async () =>
   expect(new Headers(requests[0]!.init.headers).get("accept-language")).toBe("en");
 });
 
+test("按真实流水的写法分出分红、税、利息和手续费，买卖和换汇不算", async () => {
+  const row = (name: string, balance: string, description = "") => ({
+    ...flowRow(name, balance),
+    currency: "USD",
+    description,
+  });
+  const { fetch } = replay({
+    [`GET ${API}/v1/asset/cashflow`]: ok({
+      list: [
+        row("Cash Dividend", "3.2", "VOO(US9229083632) Cash Dividend USD 1.6 per Share"),
+        // 2024-10 起多数分红换成了这种写法。
+        row("Cash Dividend", "10.03", "NVDA.US Cash Dividend: 0.25 USD per Share , Held:40.1234"),
+        row("Cash Dividend", "7", "BRK.B.US Cash Dividend: 1 USD per Share , Held:7"),
+        // 预扣税的名称是费用，只有说明里写着税。
+        row("CO Other FEE", "-0.96", "Withholding Tax/Dividend Fee"),
+        {
+          ...flowRow("Cash Dividend", "45"),
+          description: "700(KYG875721634) Cash Dividend HKD 4.5 per Share",
+        },
+        row("ADR Fee", "-0.03", "ADR Fee BABA.US Alibaba"),
+        row("Stock Trade Fee", "-1.25", "VOO"),
+        row("Stock Sell Commission", "-0.99", "TSM"),
+        row("Option Purchase Fee", "-1.5"),
+        row("Margin Interest", "-2.5"),
+        ...[
+          "Buy Contract-Stocks",
+          "Sell Contract - Unit Trust",
+          "Option Sell Transaction",
+          "Currency Conversion (Credit)",
+          "Placement",
+          "Redemption",
+          "Promotion Adjustment Credit",
+          "Deposit Cash",
+        ].map((name) => row(name, "100")),
+      ],
+    }),
+  });
+  const items = await longbridge.fetchIncomes!(createContext(credentials, fetch), {
+    from: new Date("2026-12-01T00:00:00Z"),
+    to: new Date("2026-12-24T04:00:00Z"),
+  });
+  expect(items!.map((item) => [item.kind, item.amount.toString(), item.currency])).toEqual([
+    ["dividend", "3.2", "USD"],
+    ["dividend", "10.03", "USD"],
+    ["dividend", "7", "USD"],
+    ["tax", "-0.96", "USD"],
+    ["dividend", "45", "HKD"],
+    ["fee", "-0.03", "USD"],
+    ["fee", "-1.25", "USD"],
+    ["fee", "-0.99", "USD"],
+    ["fee", "-1.5", "USD"],
+    ["interest", "-2.5", "USD"],
+  ]);
+  const payers = items!.flatMap(({ instrument }) => instrument ?? []);
+  expect(payers).toEqual([
+    { kind: "stock", market: "US", symbol: "VOO" },
+    { kind: "stock", market: "US", symbol: "NVDA" },
+    { kind: "stock", market: "US", symbol: "BRK.B" },
+    { kind: "stock", market: "HK", symbol: "00700" },
+  ]);
+});
+
 test.each([50, 51, 1532])("接口不分页，有 %i 条流水时也只取一次，不会重复", async (count) => {
   const rows = Array.from({ length: count }, (_, i) =>
     flowRow("Deposit Cash", "100", 1796688000 - i),

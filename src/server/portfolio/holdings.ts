@@ -6,6 +6,7 @@ import { Decimal } from "../decimal";
 import { expectedPriceDay } from "../prices/sessions";
 import { type DisplayCurrency, placeKey } from "./calculate";
 import { categoryOf } from "./category";
+import { loadIncomes, splitUnassigned } from "./incomes";
 import { MarketData } from "./market-data";
 import { getPeriod, type Period } from "./performance";
 import { inScope, type Scope } from "./scope";
@@ -334,6 +335,13 @@ export async function getHoldings(
   };
   const dust = assets.filter((asset) => asset.isDust);
   const unassigned = figures.filter((row) => row.instrumentId === null);
+  const incomes = period
+    ? await loadIncomes(tx, currency, { after: period.first, through }, scope)
+    : [];
+  const splitDay = splitUnassigned(
+    addUp(unassigned).dayGain,
+    incomes.filter(({ date }) => date === through),
+  );
   const clearedNames = cleared
     .filter((lot) => !lot.gain.isZero())
     .toSorted((a, b) => b.gain.abs().cmp(a.gain.abs()))
@@ -350,8 +358,11 @@ export async function getHoldings(
     leftover: {
       total: gainsOf([...cleared, ...unassigned]),
       cleared: { ...gainsOf(cleared), names: [...new Set(clearedNames)] },
-      /** 分红、利息和手续费等。 */
-      unassigned: gainsOf(unassigned),
+      /** 分红、利息、手续费和买卖价差等。 */
+      unassigned: splitUnassigned(addUp(unassigned).gain, incomes).map((part, index) => ({
+        ...part,
+        dayGain: splitDay[index]!.gain,
+      })),
     },
     movers,
   };

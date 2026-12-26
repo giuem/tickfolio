@@ -113,7 +113,7 @@ test("总览、持仓和各分组的合计完全一致", async () => {
     expect(total.dayGain.toString()).toBe(all.points.at(-1)!.gain);
     // 用例里确实有清仓的资产和差额，下面的相等才有意义。
     expect(leftover.cleared.names.toSorted()).toEqual(["ETH", "Lido", "特斯拉"]);
-    expect(leftover.unassigned.gain.isZero()).toBe(false);
+    expect(sum(leftover.unassigned, (part) => part.gain)).not.toBe("0");
 
     for (const field of ["category", "account"] as const) {
       expect(groups[field].length).toBeGreaterThan(2);
@@ -139,7 +139,9 @@ test("总览、持仓和各分组的合计完全一致", async () => {
       expect(Decimal.sum(opening, netFlow, existing, gain).toString()).toBe(all.closing);
       const { gainers, losers, others, unassigned } = overview.attribution;
       const listed = [...gainers, ...losers].map((item) => item.gain);
-      expect(Decimal.sum(...listed, others.gain, unassigned).toString()).toBe(gain.toString());
+      expect(
+        Decimal.sum(...listed, others.gain, ...unassigned.map((part) => part.gain)).toString(),
+      ).toBe(gain.toString());
       for (const field of ["category", "account"] as const) {
         for (const [index, { label, share }] of groups[field].entries()) {
           const series = overview.allocation[field][index]!;
@@ -374,7 +376,10 @@ test("把资产存入 DeFi 仓位不算出入金，gas 费算亏损，仓位的�
     { name: "ETH", value: "6396.8", dayGain: "300", gain: "600" },
     { name: "Aave V3", value: "3200", dayGain: "0", dayRate: null, gain: "0" },
   ]);
-  expect(leftover.unassigned.gain).toBe("-3.2");
+  expect(leftover.unassigned.find(({ gain }) => gain !== "0")).toMatchObject({
+    label: "买卖价差和其他",
+    gain: "-3.2",
+  });
   expect(total.gain).toBe("596.8");
   const flows = await portfolio.db.select().from(cashFlows);
   expect(flows.map(({ source, amount }) => [source, amount])).toEqual([["initial", "9000"]]);
