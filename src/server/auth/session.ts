@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { eq, lte, sql } from "drizzle-orm";
+import { eq, lte, ne, sql } from "drizzle-orm";
 import type { Database } from "../db/client";
 import { owner, sessions } from "../db/schema";
 
@@ -39,6 +39,11 @@ export async function endSession(db: Database, request: Request) {
   const token = readToken(request);
   if (token) await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token)));
   return serializeCookie(request, "", 0);
+}
+
+/** 只保留发出这次请求的会话。 */
+export async function endOtherSessions(db: Pick<Database, "delete">, request: Request) {
+  await db.delete(sessions).where(ne(sessions.tokenHash, hashToken(readToken(request) ?? "")));
 }
 
 export type AuthState = "setup_required" | "signed_out" | "signed_in";

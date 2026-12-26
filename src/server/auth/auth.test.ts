@@ -2,7 +2,7 @@ import { expect, test } from "vite-plus/test";
 import { createTestDb } from "../db/testing";
 import { sessions } from "../db/schema";
 import { checkAccess } from "./guard";
-import { handleLogin, handleLogout, handleSetup } from "./handlers";
+import { handleChangePassword, handleLogin, handleLogout, handleSetup } from "./handlers";
 import { LoginLimiter } from "./limiter";
 import { getAuthState } from "./session";
 
@@ -66,6 +66,56 @@ test("密码太短或两次不一致时不保存", async () => {
   const mismatch = await handleSetup(db, setup(PASSWORD, "different-one"));
   expect(mismatch.headers.get("location")).toBe("/setup?error=mismatch");
   expect(await getAuthState(db, new Request("http://localhost/"))).toBe("setup_required");
+});
+
+test("修改密码后，新密码生效，只有当前设备保持登录", async () => {
+  const db = await createTestDb();
+  const here = visitWith(await handleSetup(db, setup()));
+  const elsewhere = visitWith(
+    await handleLogin(db, new LoginLimiter(), post({ password: PASSWORD })),
+  );
+  const next = "battery-staple";
+  expect(
+    await handleChangePassword(db, new LoginLimiter(), here, { current: PASSWORD, next }),
+  ).toEqual({});
+  expect(await getAuthState(db, here)).toBe("signed_in");
+  expect(await getAuthState(db, elsewhere)).toBe("signed_out");
+  const login = async (password: string) =>
+    (await handleLogin(db, new LoginLimiter(), post({ password }))).headers.get("location");
+  expect(await login(PASSWORD)).toBe("/login?error=wrong");
+  expect(await login(next)).toBe("/");
+});
+
+test("当前密码不对或新密码太短时不修改，连续输错要等待", async () => {
+  const db = await createTestDb();
+  const here = visitWith(await handleSetup(db, setup()));
+  const elsewhere = visitWith(
+    await handleLogin(db, new LoginLimiter(), post({ password: PASSWORD })),
+  );
+  const limiter = new LoginLimiter();
+  const change = (current: string, next: string) =>
+    handleChangePassword(db, limiter, here, { current, next });
+  expect(await change(PASSWORD, "1234567")).toEqual({ error: "新密码至少 8 位。" });
+  for (let i = 0; i < 5; i += 1) {
+    expect(await change("wrong", "battery-staple")).toEqual({ error: "当前密码不对。" });
+  }
+  expect(await change(PASSWORD, "battery-staple")).toEqual({
+    error: "输错次数过多，请 30 秒后再试。",
+  });
+  expect(await getAuthState(db, elsewhere)).toBe("signed_in");
+  const login = await handleLogin(db, new LoginLimiter(), post({ password: PASSWORD }));
+  expect(login.headers.get("location")).toBe("/");
+});
+
+test("同时修改两次密码，只有一次成功", async () => {
+  const db = await createTestDb();
+  const here = visitWith(await handleSetup(db, setup()));
+  const results = await Promise.all(
+    ["first-password", "second-password"].map((next) =>
+      handleChangePassword(db, new LoginLimiter(), here, { current: PASSWORD, next }),
+    ),
+  );
+  expect(results.filter(({ error }) => error === undefined)).toHaveLength(1);
 });
 
 test("过期的会话不能使用", async () => {

@@ -29,7 +29,7 @@ function SetupPage() {
   return (
     <PasswordPage
       title="设置密码"
-      message="这个密码用来登录 Tickfolio，只能设置一次。"
+      message="这个密码用来登录 Tickfolio，以后可以在设置里修改。"
       error={error()}
       submit="保存并进入"
     >
