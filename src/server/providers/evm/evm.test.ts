@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import { decryptCredentials } from "../../accounts/credentials";
 import { listAccounts } from "../../accounts/manage";
+import { listQuotas } from "../../accounts/quotas";
 import { replaceSharedCredentials } from "../../accounts/shared-credentials";
 import { connectAccount, reconnectAccount, reusableInput, syncAccount } from "../../accounts/sync";
 import { accounts, fxRates, instruments, prices } from "../../db/schema";
@@ -713,6 +714,57 @@ describe("每个地址是一个账户", () => {
     expect(after[1]).toMatchObject({ failureCount: 0, blockedUntil: null });
     expect(after[1]!.nextSyncAt).toBeInstanceOf(Date);
     expect(after[2]!.nextSyncAt).toBeNull();
+  });
+
+  test("记下 key 当天剩余的额度，额度用完时也记，换 key 后不留旧的", async () => {
+    const { deps, connect } = await setup();
+    const answer = (headers: Record<string, string>, status = 200) => {
+      const { fetch } = replay(replies);
+      const answering = async (...args: Parameters<typeof fetch>) => {
+        const body = await (await fetch(...args)).text();
+        return new Response(status === 200 ? body : "{}", { status, headers });
+      };
+      return { ...deps, fetch: answering as typeof fetch };
+    };
+    const daily = (remaining: string, reset = "3600") => ({
+      "RateLimit-Org-Day-Limit": "2000",
+      "RateLimit-Org-Day-Remaining": remaining,
+      "RateLimit-Org-Day-Reset": reset,
+    });
+    const quotas = async (now = new Date()) =>
+      listQuotas(await listAccounts(deps, "USD"), now).map(({ names, limit, remaining }) => ({
+        names,
+        limit,
+        remaining,
+      }));
+
+    const first = await connect("长期", single);
+    const second = await connect("日常", { ...single, addresses: SECOND });
+    const other = { addresses: PROXY, apiKey: `${single.apiKey}_other` };
+    const third = await connect("另一个 key", other);
+    expect(await quotas()).toEqual([]);
+
+    await syncAccount(answer(daily("1850")), first);
+    await syncAccount(answer(daily("1848")), second);
+    await syncAccount(answer(daily("7")), third);
+    const names = ["长期", "日常"];
+    const separate = { names: ["另一个 key"], limit: 2000, remaining: 7 };
+    expect(await quotas()).toEqual([{ names, limit: 2000, remaining: 1848 }, separate]);
+    const saved = JSON.stringify((await deps.db.select().from(accounts)).map((row) => row.quota));
+    expect(saved).not.toContain(single.apiKey);
+
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spent = await syncAccount(answer(daily("0"), 429), first);
+    expect(spent).toBeInstanceOf(RateLimitedError);
+    expect(await quotas()).toEqual([{ names, limit: 2000, remaining: 0 }, separate]);
+    // 重置后还没有新的响应，不知道剩余多少。
+    const tomorrow = new Date(Date.now() + 2 * 3_600_000);
+    expect((await quotas(tomorrow))[0]).toEqual({ names, limit: 2000, remaining: undefined });
+
+    const fresh = { apiKey: `${single.apiKey}_new` };
+    await replaceSharedCredentials(answer(daily("1998")), provider, fresh);
+    const all = [...names, "另一个 key"];
+    expect(await quotas()).toEqual([{ names: all, limit: 2000, remaining: 1998 }]);
   });
 
   test("一个地址不能添加两次，一个账户不能填几个地址", async () => {

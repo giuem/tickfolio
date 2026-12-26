@@ -23,6 +23,17 @@ export type ProviderPosition = {
   | { amount: Decimal; amountCurrency: string }
 );
 
+/** API key 当天的请求额度，来自最近一次响应。 */
+export interface DailyQuota {
+  /** 由 key 算出的编号，用来认出共用同一个 key 的账户。不能是 key 本身。 */
+  keyId: string;
+  limit: number;
+  remaining: number;
+  /** ISO 时间。 */
+  resetsAt: string;
+  readAt: string;
+}
+
 export interface PositionSnapshot {
   positions: ProviderPosition[];
   /** 平台上的账户编号，换了 key 也不变。一份凭证可以对应几个账户，例如 IBKR。取不到时为空。 */
@@ -33,6 +44,7 @@ export interface PositionSnapshot {
   reportedTotal?: { amount: Decimal; currency: string };
   /** 不影响同步、但用户应该知道的事，例如 key 带有提币权限。 */
   warnings?: string[];
+  quota?: DailyQuota;
 }
 
 export interface ProviderCashFlow {
@@ -118,6 +130,8 @@ export interface PositionProvider<C = unknown> {
   auth: Auth<C>;
   /** 连接页上的说明，例如需要勾选哪些权限。 */
   help?: string;
+  /** 显示在剩余额度后面的说明。 */
+  quotaNote?: string;
   /** 单位是分钟。every 是默认更新频率，minInterval 是两次更新的最短间隔。 */
   schedule: { every: number; minInterval: number };
   /** 要么返回完整持仓，要么抛错。任何一个子账户失败都要抛错，否则资产会凭空减少。 */

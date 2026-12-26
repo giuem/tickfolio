@@ -44,6 +44,7 @@ export const evm: PositionProvider<z.infer<typeof credentials>> = {
     ],
   },
   help,
+  quotaNote: "DeFi 查询另有上限，不包含在内。",
   // DeFi 查询只能用月额度的 25%，免费版折合每天约 500 次。每 10 分钟更新一次时，一个地址每天用 144 次。
   schedule: { every: 6 * 60, minInterval: 10 },
 
@@ -56,6 +57,7 @@ export const evm: PositionProvider<z.infer<typeof credentials>> = {
       const positions = await zerion.positions(address, label);
       return { address, positions, total: await zerion.total(address, label) };
     });
-    return toSnapshot(await Promise.all(wallets));
+    const snapshot = toSnapshot(await Promise.all(wallets));
+    return { ...snapshot, quota: zerion.quota() };
   },
 };

@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { decimalString } from "../../decimal";
 import { CredentialsError, RateLimitedError, TemporaryError } from "../errors";
 import { parseResponse, requestJson } from "../http";
-import type { Context } from "../types";
+import type { Context, DailyQuota } from "../types";
 
 const ORIGIN = "https://api.zerion.io";
 /** 免费版每秒最多 3 次。贴着上限发时，网络稍有快慢就会超，所以每秒只发 2 次。 */
@@ -71,8 +72,24 @@ const portfolioBody = z.object({
   data: z.object({ attributes: z.object({ total: z.object({ positions: decimalString }) }) }),
 });
 
+/** 当天的额度。DeFi 查询另有上限，响应里没有。 */
+function readDaily({ headers }: Response, keyId: string): DailyQuota | undefined {
+  const [limit, remaining, reset] = ["Limit", "Remaining", "Reset"].map((name) =>
+    Number(headers.get(`RateLimit-Org-Day-${name}`) ?? NaN),
+  ) as [number, number, number];
+  if (!(limit > 0 && remaining >= 0 && reset >= 0)) return undefined;
+  const now = Date.now();
+  return {
+    keyId,
+    limit,
+    remaining,
+    resetsAt: new Date(now + reset * 1000).toISOString(),
+    readAt: new Date(now).toISOString(),
+  };
+}
+
 /** 额度用完时，等到重置的时刻。FreeOrgIP 是免费版按 IP 计算的每日额度。 */
-function readQuota({ headers }: Response, { retryAt }: RateLimitedError) {
+function readQuota({ headers }: Response, { retryAt }: RateLimitedError, daily?: DailyQuota) {
   const resets = ["Org-Day", "Org-Month", "FreeOrgIP"].flatMap((limit) => {
     const remaining = headers.get(`RateLimit-${limit}-Remaining`);
     const seconds = Number(headers.get(`RateLimit-${limit}-Reset`));
@@ -82,6 +99,7 @@ function readQuota({ headers }: Response, { retryAt }: RateLimitedError) {
   return new RateLimitedError(
     "这个 Zerion API key 的额度用完了，重置后会继续更新。",
     new Date(Math.max(retryAt.getTime(), ...resets)),
+    daily,
   );
 }
 
@@ -95,14 +113,15 @@ function throttleDelay({ headers }: Response, attempt: number) {
 
 /**
  * 每个 key 的排队情况。几个钱包常常用同一个 key，要一起排队，被限流时也一起停下。
- * readyAt 是下一个空位，resumeAt 是限流结束的时刻。
+ * readyAt 是下一个空位，resumeAt 是限流结束的时刻，quota 是最近一次响应里的额度。
  */
-const queues = new Map<string, { readyAt: number; resumeAt: number }>();
+const queues = new Map<string, { readyAt: number; resumeAt: number; quota?: DailyQuota }>();
 
 export function connect(ctx: Context<{ apiKey: string }>) {
   const token = Buffer.from(`${ctx.credentials.apiKey}:`).toString("base64");
   const init = { headers: { accept: "application/json", authorization: `Basic ${token}` } };
 
+  const keyId = createHash("sha256").update(token).digest("hex").slice(0, 16);
   const queue = queues.get(token) ?? { readyAt: 0, resumeAt: 0 };
   queues.set(token, queue);
 
@@ -123,6 +142,7 @@ export function connect(ctx: Context<{ apiKey: string }>) {
     let response: Response | undefined;
     const observed = async (...args: Parameters<typeof fetch>) => {
       response = await ctx.fetch(...args);
+      queue.quota = readDaily(response, keyId) ?? queue.quota;
       return response;
     };
     try {
@@ -131,13 +151,14 @@ export function connect(ctx: Context<{ apiKey: string }>) {
       return reply.status === 202 ? { retryIn: NOT_READY_DELAY } : reply;
     } catch (error) {
       if (response && error instanceof RateLimitedError) {
-        const exhausted = readQuota(response, error);
+        const exhausted = readQuota(response, error, queue.quota);
         if (exhausted) throw exhausted;
         const delay = throttleDelay(response, throttles);
         if (throttles >= THROTTLE_RETRIES || delay > MAX_THROTTLE_DELAY) {
           throw new RateLimitedError(
             "Zerion 请求过于频繁，或者这个月的 DeFi 查询额度已经用完。",
             error.retryAt,
+            queue.quota,
           );
         }
         queue.resumeAt = Math.max(queue.resumeAt, Date.now() + delay);
@@ -185,6 +206,8 @@ export function connect(ctx: Context<{ apiKey: string }>) {
   }
 
   return {
+    /** 最近一次响应里的额度。 */
+    quota: () => queue.quota,
     /** 一个地址在所有链上的代币和 DeFi 仓位，不含垃圾代币。 */
     async positions(address: string, wallet: string) {
       const query = { "filter[positions]": "no_filter", "filter[trash]": "only_non_trash" };

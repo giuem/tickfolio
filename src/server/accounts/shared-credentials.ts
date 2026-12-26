@@ -26,7 +26,7 @@ export async function replaceSharedCredentials(
   const owned = and(eq(accounts.providerId, provider.id), isNotNull(accounts.credentials));
   const [sample] = await db.select().from(accounts).where(owned).orderBy(asc(accounts.id)).limit(1);
   if (!sample) return 0;
-  await provider.fetchPositions({
+  const { quota } = await provider.fetchPositions({
     credentials: replace(sample.credentials!),
     fetch,
     signal: signal ?? new AbortController().signal,
@@ -46,6 +46,7 @@ export async function replaceSharedCredentials(
         .update(accounts)
         .set({
           credentials: encryptCredentials(replace(credentials!), key),
+          quota: quota ?? null,
           ...(isBroken && {
             status: "active" as const,
             failureCount: 0,

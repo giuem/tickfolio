@@ -17,6 +17,7 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { DailyQuota } from "../providers/types";
 
 const id = () => bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity();
 const ref = () => bigint({ mode: "number" });
@@ -82,6 +83,8 @@ export const accounts = pgTable("accounts", {
   reportedCurrency: text(),
   /** 不影响同步的提醒，例如 key 带有交易权限。每次同步成功后整体替换。 */
   warnings: jsonb().$type<string[]>().notNull().default([]),
+  /** 最近一次更新时 API key 剩余的额度。平台不提供时为空。 */
+  quota: jsonb().$type<DailyQuota>(),
   createdAt: moment().notNull().defaultNow(),
 });
 

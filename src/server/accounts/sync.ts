@@ -85,6 +85,7 @@ async function collect<C>(
     warnings = [],
     accountIds = [],
     reportedTotal,
+    quota,
   } = await provider.fetchPositions(ctx);
   // 第一次快照整体算入金，之前的出入金不再重复计算。
   const flows = since && (await provider.fetchCashFlows?.(ctx, { from: since.flows, to: now }));
@@ -97,6 +98,7 @@ async function collect<C>(
     warnings,
     accountIds,
     reportedTotal,
+    quota,
     flows: flows ?? [],
     incomes,
   };
@@ -108,7 +110,8 @@ async function save(
   result: Awaited<ReturnType<typeof collect>>,
   provider: PositionProvider,
 ) {
-  const { now, takenAt, positions, warnings, accountIds, reportedTotal, flows, incomes } = result;
+  const { now, takenAt, positions, warnings, accountIds, reportedTotal, quota, flows, incomes } =
+    result;
   // 正在进行的重算没有读到这次的数据，等它结束再写，否则它会把这些日子标为已经算完。
   await lockAccount(tx, accountId);
   await writeSnapshot(tx, { accountId, takenAt, source: "sync", positions });
@@ -133,6 +136,7 @@ async function save(
       incomesSince: incomes ? earlier(account!.incomesSince, incomes.since) : null,
       reportedTotal: reportedTotal?.amount.toString() ?? null,
       reportedCurrency: reportedTotal?.currency ?? null,
+      quota: quota ?? null,
     })
     .where(eq(accounts.id, accountId));
   await markStale(tx, changedFrom, eq(accounts.id, accountId));
@@ -261,6 +265,7 @@ export async function recordFailure(
       ...planNextSync(account, findProvider(account.providerId).schedule, now, error),
       lastError: error.message,
       lastErrorAt: now,
+      ...(error.kind === "rate_limited" && error.quota && { quota: error.quota }),
       // 更新期间用户可能刚好停用了账户，不要覆盖。
       ...(error.kind === "credentials" && {
         status: sql`case when ${accounts.status} = 'disabled' then ${accounts.status} else 'reauth_required' end`,

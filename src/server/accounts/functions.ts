@@ -24,6 +24,7 @@ import { getSyncDeps } from "./deps";
 import { deleteAccount, intervalOf, listAccounts, setEnabled, updateSettings } from "./manage";
 import { createManualAccount, listManualHoldings, saveManualEntry } from "./manual";
 import { startOAuth } from "./oauth";
+import { listQuotas } from "./quotas";
 import { waitFor } from "./schedule";
 import { replaceSharedCredentials } from "./shared-credentials";
 import { connectAccount, findAccount, reconnectAccount, reusableInput } from "./sync";
@@ -189,17 +190,25 @@ export const reconnectSource = createServerFn({ method: "POST" })
 /** 几个账户共用的凭证，例如 Zerion API key，以及哪些账户在用。 */
 export const loadSharedCredentials = createServerFn().handler(async () => {
   const rows = await getDb()
-    .select({ name: accounts.name, providerId: accounts.providerId })
+    .select({
+      name: accounts.name,
+      providerId: accounts.providerId,
+      status: accounts.status,
+      quota: accounts.quota,
+    })
     .from(accounts)
     .orderBy(accounts.createdAt, accounts.id);
   return listProviders().flatMap((provider) => {
     const item = itemOf(provider);
     if (provider.auth.type !== "fields" || !item) return [];
+    const owned = rows.filter(({ providerId }) => providerId === provider.id);
     return {
       providerId: provider.id,
       providerName: provider.name,
       fields: provider.auth.fields.filter((field) => field !== item),
-      names: rows.flatMap(({ name, providerId }) => (providerId === provider.id ? [name] : [])),
+      names: owned.map(({ name }) => name),
+      quotas: listQuotas(owned, new Date()),
+      quotaNote: provider.quotaNote,
     };
   });
 });

@@ -13,6 +13,7 @@ import { AddSourceLink } from "~/ui/add-source-link";
 import { Button, buttonVariants } from "~/ui/button";
 import { TextField } from "~/ui/text-field";
 import { CredentialFields, FormError, WaitHint } from "./-sources/connect-dialog";
+import { Quotas } from "./-sources/quotas";
 import { createSubmit } from "./-sources/submit";
 
 export const Route = createFileRoute("/settings/")({
@@ -83,6 +84,7 @@ function SharedCredentialsSection(props: { shared: SharedCredentials }) {
           {props.shared.names.length} 个{props.shared.providerName}会一起换成新的：
           {props.shared.names.join("、")}。历史数据不变。
         </p>
+        <Quotas quotas={props.shared.quotas} note={props.shared.quotaNote} />
         <form
           class="mt-4 grid gap-4"
           onSubmit={(event) => {
