@@ -35,5 +35,17 @@ services:
       start_period: 30s
       start_interval: 1s
 
+  # 通过 Cloudflare Tunnel 访问，不用开放端口。在 .env 里设置 COMPOSE_PROFILES=tunnel 后才会启动。
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel run
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
 volumes:
   db:

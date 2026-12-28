@@ -29,16 +29,25 @@ API key 只需要读取权限。要勾选哪些权限、哪些产品不包括在
 ```bash
 mkdir tickfolio && cd tickfolio
 curl -fO https://raw.githubusercontent.com/giuem/tickfolio/main/compose.yaml
-curl -f https://raw.githubusercontent.com/giuem/tickfolio/main/.env.example -o .env
-```
-
-按 `.env` 里的说明填好 `POSTGRES_PASSWORD` 和 `CREDENTIALS_KEY`，然后启动：
-
-```bash
+curl -f https://raw.githubusercontent.com/giuem/tickfolio/main/.env.example | sed \
+  -e "s|^POSTGRES_PASSWORD=$|&$(openssl rand -hex 24)|" \
+  -e "s|^CREDENTIALS_KEY=$|&$(openssl rand -base64 32)|" > .env
 docker compose up -d
 ```
 
-打开 <http://localhost:3000> 设置密码。第一个打开页面的人就能设置，所以默认只监听本机，设好后再对外开放。
+第三条命令会生成数据库密码和加密平台凭证的密钥，写到 `.env` 里。只在首次部署时运行，重新运行会覆盖原来的密钥。
+
+打开 <http://localhost:3000> 设置密码。第一个打开页面的人就能设置，所以默认只监听本机，设好后再对外开放。部署在服务器上时，先在自己的电脑上运行 `ssh -L 3000:localhost:3000 <服务器>`，再打开上面的地址。
+
+### 通过 Cloudflare Tunnel 访问
+
+不用开放端口，也不用自己配置 HTTPS。先按上面的步骤设好密码，再开启。
+
+1. 在 Cloudflare 控制台的 Networking > Tunnels 新建一个 tunnel，复制安装命令里的 token。
+2. 在这个 tunnel 的 Routes 里添加 Published application，选好域名，Service URL 填 `http://app:3000`。
+3. 在 `.env` 里填好 `COMPOSE_PROFILES=tunnel` 和 `TUNNEL_TOKEN`，再运行一次 `docker compose up -d`。
+
+### 升级
 
 升级时运行 `docker compose pull && docker compose up -d`，建议先备份数据库和 `.env`。
 
