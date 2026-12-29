@@ -8,7 +8,8 @@ export function TextField(
     value: string;
     onChange: (value: string) => void;
     type?: "text" | "password" | "date";
-    /** 最晚的日期，格式 YYYY-MM-DD。 */
+    /** 最早和最晚的日期，格式 YYYY-MM-DD。 */
+    min?: string;
     max?: string;
     maxlength?: number;
     /** 数量、金额用 decimal，手机会弹出数字键盘。 */
@@ -32,6 +33,7 @@ export function TextField(
         fallback={
           <Input
             type={props.type ?? "text"}
+            min={props.min}
             max={props.max}
             maxlength={props.maxlength}
             inputmode={props.inputmode}

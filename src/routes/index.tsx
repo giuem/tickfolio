@@ -7,7 +7,7 @@ import { getDb } from "~/server/db/client";
 import { currentDisplay } from "~/server/display";
 import { getOverview } from "~/server/portfolio/overview";
 import { present } from "~/server/portfolio/present";
-import { type Range, RANGES } from "~/server/portfolio/ranges";
+import { isPreset, overviewRange, type OverviewRange, type Range } from "~/server/portfolio/ranges";
 import { getProvider } from "~/server/providers/registry";
 import { filterInput, filterSearch, keepFilter } from "~/ui/account-filter";
 import { AddSourceLink } from "~/ui/add-source-link";
@@ -18,6 +18,7 @@ import { Money } from "~/ui/money";
 import { MonthChart } from "~/ui/month-chart";
 import { Percent } from "~/ui/percent";
 import { RateChart } from "~/ui/rate-chart";
+import { ScrollRow } from "~/ui/scroll-row";
 import { Segmented } from "~/ui/segmented";
 import { ShareBar } from "~/ui/share-bar";
 import { ShareHistory } from "~/ui/share-history";
@@ -27,15 +28,15 @@ import { toneClass } from "~/ui/tone";
 import { type Column, Table } from "~/ui/table";
 import { ValueChart } from "~/ui/value-chart";
 import { AccountFilter } from "./-filter/account-filter";
+import { CustomRange } from "./-overview/custom-range";
 import { ranges } from "./-overview/ranges";
 
-const rangeSchema = z.enum(RANGES);
 const DEFAULT_RANGE = "ytd";
 /** 走势图显示资产还是业绩。 */
 const viewSchema = z.enum(["value", "returns"]);
 
 const loadOverview = createServerFn({ method: "GET" })
-  .validator(z.object({ range: rangeSchema, ...filterInput }))
+  .validator(z.object({ range: overviewRange, ...filterInput }))
   .handler(async ({ data }) => {
     const settings = currentDisplay();
     const overview = await getOverview(getDb(), getProvider, { ...settings, ...data });
@@ -44,7 +45,7 @@ const loadOverview = createServerFn({ method: "GET" })
 
 export const Route = createFileRoute("/")({
   validateSearch: z.object({
-    range: rangeSchema.optional().catch(undefined),
+    range: overviewRange.optional().catch(undefined),
     view: viewSchema.optional().catch(undefined),
     ...filterSearch,
   }),
@@ -65,6 +66,11 @@ const rangeNames: Record<Range, string> = {
   "1y": "近 1 年",
   all: "全部时间",
 };
+
+function nameOf(range: OverviewRange) {
+  if (typeof range === "number") return `${range} 年`;
+  return isPreset(range) ? rangeNames[range] : "所选时间";
+}
 
 /** 业绩图上默认和谁比较，其余的点图例显示。 */
 const DEFAULT_LINES: readonly string[] = ["SPX", "IXIC"];
@@ -145,7 +151,7 @@ function Content(props: { overview: Overview; now: string }) {
           now={props.now}
         />
       </div>
-      <Trend performance={performance()} />
+      <Trend performance={performance()} available={props.overview.available} />
       <Monthly monthly={props.overview.monthly} />
       <div class="mt-8 grid gap-8 sm:grid-cols-2">
         <Distribution groups={props.overview.groups} allocation={props.overview.allocation} />
@@ -358,17 +364,24 @@ function Figure(props: { label: string; children: JSX.Element }) {
 /** 选中的时间范围。点击后立刻切换，不等新数据。 */
 function useRange() {
   const search = useRouterState({ select: (state) => state.location.search });
-  const range = () => rangeSchema.catch(DEFAULT_RANGE).parse(search().range);
+  const range = () => overviewRange.catch(DEFAULT_RANGE).parse(search().range);
   return { search, range };
 }
 
 /** 时间范围，以及跟着它变化的收益和走势图。图可以切换成资产与本金，或者业绩。 */
-function Trend(props: { performance: Overview["performance"] }) {
+function Trend(props: { performance: Overview["performance"]; available: Overview["available"] }) {
   const navigate = useNavigate();
   const { search, range } = useRange();
-  const label = () => ranges.find((option) => option.value === range())!.label;
+  const preset = () => {
+    const selected = range();
+    return isPreset(selected) ? selected : null;
+  };
+  const label = () => {
+    const selected = range();
+    return ranges.find(({ value }) => value === selected)?.label ?? nameOf(selected);
+  };
   const view = () => viewSchema.catch("value").parse(search().view);
-  const change = (next: { range?: Range; view?: View }) =>
+  const change = (next: { range?: OverviewRange; view?: View }) =>
     navigate({ to: "/", search: { ...search(), ...next }, resetScroll: false });
   // 放在这里，切换图表后仍然保留。
   const [shown, setShown] = createSignal(DEFAULT_LINES);
@@ -383,17 +396,27 @@ function Trend(props: { performance: Overview["performance"] }) {
           onChange={(value) => change({ view: value })}
           stretch
         />
-        <Segmented
-          label="时间范围"
-          options={ranges}
-          value={range()}
-          onChange={(value) => change({ range: value })}
-          stretch
-        />
+        <div class="flex min-w-0 items-center gap-2 max-sm:w-full">
+          <ScrollRow selected="[data-checked]" watch={range()} class="max-sm:flex-1">
+            <Segmented
+              label="时间范围"
+              options={ranges}
+              value={preset()}
+              onChange={(value) => change({ range: value })}
+              scroll
+            />
+          </ScrollRow>
+          <CustomRange
+            range={range()}
+            available={props.available}
+            points={props.performance.points}
+            onChange={(value) => change({ range: value })}
+          />
+        </div>
       </div>
       <Figures
         performance={props.performance}
-        title={range() === "all" ? "累计收益" : `${rangeNames[range()]}收益`}
+        title={range() === "all" ? "累计收益" : `${nameOf(range())}收益`}
       />
       <div>
         <Show
@@ -501,7 +524,7 @@ function Distribution(props: { groups: Overview["groups"]; allocation: Overview[
           <ShareHistory
             days={props.allocation.days}
             series={props.allocation[dimension()]}
-            label={`${rangeNames[range()]}${dimensionName()}占比变化`}
+            label={`${nameOf(range())}${dimensionName()}占比变化`}
           />
         </div>
       </Show>
@@ -516,7 +539,7 @@ function Gains(props: { movers: Overview["movers"]; attribution: Overview["attri
   const periods = () =>
     [
       { value: "today", label: "今日" },
-      { value: "range", label: rangeNames[range()] },
+      { value: "range", label: nameOf(range()) },
     ] as const;
   return (
     <section>

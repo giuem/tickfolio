@@ -50,7 +50,7 @@ export function AppHeader(props: {
                   to={page.to}
                   // 换页面时继续按同样的标签和账户筛选。
                   search={keepFilter}
-                  activeOptions={{ exact: page.to === "/" }}
+                  activeOptions={{ exact: page.to === "/", includeSearch: false }}
                   class="border-b-2 border-transparent py-1.5 text-muted hover:text-text aria-[current=page]:border-text aria-[current=page]:font-semibold aria-[current=page]:text-text"
                 >
                   {page.label}

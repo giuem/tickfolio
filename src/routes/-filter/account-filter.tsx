@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/solid-router";
 import type { JSX } from "@solidjs/web";
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
 import type { FilterOptions } from "~/server/portfolio/scope";
 import {
   type FilterSearch,
@@ -9,6 +9,7 @@ import {
   toggleFilter,
 } from "~/ui/account-filter";
 import { Popover } from "~/ui/popover";
+import { ScrollRow } from "~/ui/scroll-row";
 import { TagIcon } from "~/ui/tag-label";
 
 const boxClass =
@@ -32,18 +33,6 @@ export function AccountFilter(props: { options: FilterOptions }) {
   // 选中的看网址，不等数据取回来，连续勾选几个才不会漏掉。
   const search = useRouterState({ select: (state) => state.location.search as FilterSearch });
   const selection = () => resolveSelection(search(), props.options);
-  const [row, setRow] = createSignal<HTMLDivElement>();
-  // 选中的标签滑到了外面时，滑回来。
-  createEffect(
-    () => [row(), selection()] as const,
-    ([container]) => {
-      const chip = container?.querySelector("[data-selected]");
-      if (!container || !chip) return;
-      const [outer, inner] = [container.getBoundingClientRect(), chip.getBoundingClientRect()];
-      if (inner.left < outer.left) container.scrollLeft -= outer.left - inner.left;
-      else if (inner.right > outer.right) container.scrollLeft += inner.right - outer.right;
-    },
-  );
   return (
     <Show when={props.options.tags.length > 0 || props.options.accounts.length > 1}>
       <nav aria-label="按标签和账户筛选" class="mb-4 flex items-center gap-2">
@@ -58,11 +47,7 @@ export function AccountFilter(props: { options: FilterOptions }) {
           全部
         </Link>
         <Show when={props.options.tags.length > 0}>
-          {/* 四周留出 4px，否则键盘焦点的外框会被裁掉。 */}
-          <div
-            ref={setRow}
-            class="-m-1 flex min-w-0 gap-2 overflow-x-auto p-1 [scrollbar-width:none]"
-          >
+          <ScrollRow selected="[data-selected]" watch={selection()} class="gap-2">
             <For
               each={filterChips(props.options.tags, selection().tags)}
               keyed={(chip) => chip.tag.id}
@@ -80,7 +65,7 @@ export function AccountFilter(props: { options: FilterOptions }) {
                 </Link>
               )}
             </For>
-          </div>
+          </ScrollRow>
         </Show>
         <Picker options={props.options} selection={selection()} />
       </nav>

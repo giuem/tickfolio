@@ -1,4 +1,4 @@
-import { and, eq, max, ne, sql } from "drizzle-orm";
+import { and, eq, gt, max, ne, sql } from "drizzle-orm";
 import type { Transaction } from "../accounts/snapshots";
 import { toDay } from "../calendar";
 import type { Database } from "../db/client";
@@ -15,15 +15,22 @@ import { loadIncomes } from "./incomes";
 import { getInvested } from "./invested";
 import { moneyWeighted } from "./money-weighted";
 import { baselineOfMonths, getMonthly } from "./monthly";
-import { accountSpan, getPeriod, loadDays, performanceSince, startOf } from "./performance";
-import { baselineOf, type Range } from "./ranges";
+import {
+  accountSpan,
+  getPeriod,
+  loadDays,
+  performanceSince,
+  type Period,
+  startOf,
+} from "./performance";
+import { baselineOf, endOf, type OverviewRange, pastYears } from "./ranges";
 import { readConsistently } from "./read";
 import { inScope, resolveFilter, type Scope } from "./scope";
 import type { FilterSearch } from "../../ui/account-filter";
 
 export interface OverviewQuery extends FilterSearch {
   currency: DisplayCurrency;
-  range: Range;
+  range: OverviewRange;
   /** 只看有这个标签或它的下级的账户。 */
 }
 
@@ -52,6 +59,27 @@ async function completeSince(tx: Transaction, scope: Scope) {
   return latest?.first ?? null;
 }
 
+/** 今年以前有每日数据的年份，新的在前。中间清空过的年份没有数据，不算在内。 */
+async function yearsWithData(tx: Transaction, { first, through }: Period, scope: Scope) {
+  const years = pastYears(first, through);
+  if (years.length === 0) return [];
+  const { rows } = await tx.execute<{ year: number }>(sql`
+    select year from unnest(${sql.param(years)}::int[]) as years(year)
+    where exists (
+      select from ${dailyValues}
+      where ${and(
+        eq(dailyValues.currency, "USD"),
+        // 第一天只是期初，没有收益。
+        gt(dailyValues.date, first),
+        sql`${dailyValues.date} between make_date(year, 1, 1) and make_date(year, 12, 31)`,
+        inScope(dailyValues.accountId, scope),
+      )}
+    )
+    order by year desc
+  `);
+  return rows.map(({ year }) => year);
+}
+
 export function getOverview(
   db: Database,
   findProvider: (id: string) => PositionProvider,
@@ -67,19 +95,28 @@ export function getOverview(
       return { state: "empty" as const, filter, connected };
     }
     const { through } = period;
+    const end = endOf(range, through);
+    const start = startOf(period, baselineOf(range, through));
+    // 选的时间还没有数据时，只有一天，收益是零。
+    const from = start < end ? start : end;
     // 走势图和月度收益的时间几乎总是重叠，每日合计只读一次。
-    const from = startOf(period, baselineOf(range, through));
     const monthsFrom = startOf(period, baselineOfMonths(through));
     const earliest = from < monthsFrom ? from : monthsFrom;
     const days = await loadDays(tx, currency, { from: earliest, through }, scope);
-    const performance = performanceSince(days, from);
+    const performance = performanceSince(
+      days.filter(({ date }) => date <= end),
+      from,
+    );
     const { netFlow, existing, gain, date } = dailyValues;
     const amount = (value: string) => new Decimal(value);
     const figures = await loadFigures(tx, currency, period, scope, {
       netFlow: sql`sum(${netFlow})`.mapWith(amount),
       existing: sql`sum(${existing})`.mapWith(amount),
       /** 走势图那段时间的收益。 */
-      rangeGain: sql`coalesce(sum(${gain}) filter (where ${date} > ${from}), 0)`.mapWith(amount),
+      rangeGain:
+        sql`coalesce(sum(${gain}) filter (where ${date} > ${from} and ${date} <= ${end}), 0)`.mapWith(
+          amount,
+        ),
     });
     const { total, groups, movers } = await getHoldings(tx, currency, scope, { period, figures });
     const complete = await completeSince(tx, scope);
@@ -90,6 +127,12 @@ export function getOverview(
       invested: await getInvested(tx, currency, figures, selection),
       /** 每日数据还没有算到今天时，算到了哪天。 */
       behind: through < toDay(now) ? through : null,
+      /** 可以选来看的时间。years 是今年以前的年份。 */
+      available: {
+        first: period.first,
+        last: through,
+        years: await yearsWithData(tx, period, scope),
+      },
       total,
       performance: {
         opening: amount(performance.opening),
@@ -138,7 +181,7 @@ export function getOverview(
       attribution: await getAttribution(
         tx,
         figures.map(({ rangeGain, ...row }) => ({ ...row, gain: rangeGain })),
-        await loadIncomes(tx, currency, { after: from, through }, scope),
+        await loadIncomes(tx, currency, { after: from, through: end }, scope),
       ),
       freshness,
     };

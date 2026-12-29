@@ -7,6 +7,8 @@ export function Popover(props: {
   label: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** 和按钮的哪一边对齐，默认 start。 */
+  align?: "start" | "end";
   /** 按钮里的内容。 */
   trigger: JSX.Element;
   triggerClass: string;
@@ -17,7 +19,7 @@ export function Popover(props: {
       <PopoverTrigger class={props.triggerClass}>{props.trigger}</PopoverTrigger>
       <PopoverContent
         aria-label={props.label}
-        align="start"
+        align={props.align ?? "start"}
         sideOffset={4}
         class="flex max-h-[min(var(--available-height),28rem)] w-72 max-w-(--available-width) flex-col rounded-control border border-line-strong bg-raised font-normal text-text outline-none"
       >
